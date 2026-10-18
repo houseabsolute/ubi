@@ -52,6 +52,11 @@ struct Release {
     #[serde(alias = "published_at", alias = "released_at")]
     date: Option<chrono::DateTime<chrono::Utc>>,
 
+    // Whoever creates a GitLab release can set `released_at` to any date, but the server sets this
+    // itself. We use the later of the two so a backdated release can't pass `--min-age-days`. We
+    // only use this for GitLab. See `Release::age_date`.
+    created_at: Option<chrono::DateTime<chrono::Utc>>,
+
     // Handle both direct array (GitHub) and nested object (GitLab)
     #[serde(deserialize_with = "deserialize_assets")]
     assets: Vec<Asset>,
@@ -127,7 +132,7 @@ impl Forge {
                     debug!("Skipping draft release");
                     continue;
                 }
-                let Some(date) = release.date else {
+                let Some(date) = release.age_date(&self.forge_type) else {
                     debug!("Skipping release with no publish date");
                     continue;
                 };
@@ -416,6 +421,20 @@ impl ForgeType {
                     .push("releases");
                 url
             }
+        }
+    }
+}
+
+impl Release {
+    // Only GitLab lets the creator set the release date, so only there do we also look at
+    // `created_at`. On GitHub, `created_at` is the date of the tagged commit, which the committer
+    // controls and can even be in the future, so using it there could skip a release that is old
+    // enough.
+    fn age_date(&self, forge_type: &ForgeType) -> Option<chrono::DateTime<chrono::Utc>> {
+        let date = self.date?;
+        match (forge_type, self.created_at) {
+            (ForgeType::GitLab, Some(created)) => Some(date.max(created)),
+            _ => Some(date),
         }
     }
 }
