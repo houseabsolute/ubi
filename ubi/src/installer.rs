@@ -6,6 +6,7 @@ use crate::{
 use anyhow::{anyhow, Context, Result};
 use binstall_tar::Archive as TarArchive;
 use bzip2::read::BzDecoder;
+use cap_std::{ambient_authority, fs::Dir};
 use flate2::read::GzDecoder;
 use log::{debug, info};
 use std::{
@@ -13,8 +14,8 @@ use std::{
     ffi::OsString,
     fmt::Debug,
     fs::{self, create_dir_all, File},
-    io::{Read, Write},
-    path::{Path, PathBuf},
+    io::{self, Read, Write},
+    path::{Component, Path, PathBuf},
 };
 use strum::IntoEnumIterator;
 use tempfile::{tempdir, TempDir};
@@ -777,6 +778,8 @@ impl ArchiveInstaller {
             Some(dir) => dir,
             None => td.path().to_path_buf(),
         };
+        check_extracted_symlinks(&copy_from)?;
+        check_for_dirs_in_the_way(&copy_from, &self.install_root)?;
 
         debug!(
             "copying extracted contents from {} to {}",
@@ -784,19 +787,78 @@ impl ArchiveInstaller {
             self.install_root.display(),
         );
 
-        for entry in WalkDir::new(&copy_from).into_iter().filter_map(Result::ok) {
-            let full_path = entry.path();
-            let target_path =
-                self.install_root
-                    .join(full_path.strip_prefix(&copy_from).with_context(|| {
-                        format!(
-                            "failed to strip prefix {} from path {}",
-                            copy_from.display(),
-                            full_path.display()
-                        )
-                    })?);
+        create_dir_all(&self.install_root).with_context(|| {
+            format!(
+                "failed to create directory at {}",
+                self.install_root.display()
+            )
+        })?;
+        let root = Dir::open_ambient_dir(&self.install_root, ambient_authority())
+            .with_context(|| format!("failed to open {}", self.install_root.display()))?;
 
-            if full_path.is_dir() {
+        let mut installed_symlinks: Vec<(PathBuf, PathBuf)> = vec![];
+        let res = self.copy_entries(&copy_from, &root, &mut installed_symlinks);
+
+        // A link that didn't resolve when we installed it passed the check in `copy_entries`. The
+        // entries we installed after it may have made it resolve, and with an existing link in the
+        // install root, it can now lead outside the root. So we check every link once more at the
+        // end. We do this even when the copy failed, and we don't stop at the first bad link, so
+        // that we remove every link that leads outside the root.
+        #[cfg(target_family = "unix")]
+        let res = installed_symlinks
+            .iter()
+            .fold(res, |res, (rel_path, target_path)| {
+                res.and(check_installed_symlink(&root, rel_path, target_path))
+            });
+
+        res
+    }
+
+    fn copy_entries(
+        &self,
+        copy_from: &Path,
+        root: &Dir,
+        installed_symlinks: &mut Vec<(PathBuf, PathBuf)>,
+    ) -> Result<()> {
+        // Sorting means that the same archive is always installed in the same order, whatever the
+        // filesystem. Without it, which links resolve when we install them would be up to chance.
+        for entry in WalkDir::new(copy_from).sort_by_file_name() {
+            let entry = entry.with_context(|| {
+                format!(
+                    "failed to read the extracted contents in {}",
+                    copy_from.display()
+                )
+            })?;
+            let full_path = entry.path();
+            let rel_path = full_path.strip_prefix(copy_from).with_context(|| {
+                format!(
+                    "failed to strip prefix {} from path {}",
+                    copy_from.display(),
+                    full_path.display()
+                )
+            })?;
+            let target_path = self.install_root.join(rel_path);
+
+            // We look at the entry's own type, not the type of what a symlink points to. Following
+            // links would turn a link to a directory into an empty directory, a link to a file into
+            // a copy, and a dangling link into an error.
+            let file_type = entry.file_type();
+            check_for_symlinks_in_install_path(
+                root,
+                &self.install_root,
+                rel_path,
+                !file_type.is_dir(),
+            )?;
+            if file_type.is_symlink() {
+                copy_symlink(full_path, &target_path)?;
+                // We checked the archive's links where they were extracted, but an existing link in
+                // the install root that we wrote through can put this one somewhere else, like a
+                // shallower dir. From there its target may lead outside the root, so we check it
+                // again where it ended up.
+                #[cfg(target_family = "unix")]
+                check_installed_symlink(root, rel_path, &target_path)?;
+                installed_symlinks.push((rel_path.to_path_buf(), target_path));
+            } else if file_type.is_dir() {
                 debug!("creating directory {}", target_path.display());
                 create_dir_all(&target_path).with_context(|| {
                     format!("failed to create directory at {}", target_path.display())
@@ -807,6 +869,18 @@ impl ArchiveInstaller {
                     full_path.display(),
                     target_path.display(),
                 );
+                // The entry may have been a link in an earlier install. Copying onto a link would
+                // write to whatever it points to, so we remove the link first.
+                if fs::symlink_metadata(&target_path).is_ok_and(|m| m.file_type().is_symlink()) {
+                    debug!("removing the old symlink at {}", target_path.display());
+                    fs::remove_file(&target_path).with_context(|| {
+                        format!(
+                            "failed to remove the old symlink at {}",
+                            target_path.display()
+                        )
+                    })?;
+                }
+                remove_empty_dir_in_the_way(&target_path)?;
                 fs::copy(full_path, &target_path).with_context(|| {
                     format!(
                         "failed to copy file from {} to {}",
@@ -886,6 +960,316 @@ impl ArchiveInstaller {
 
         Ok(None)
     }
+}
+
+// A symlink that is already in the install root, maybe from an earlier install, could point
+// anywhere. Creating a directory or copying a file through it could write outside the install
+// root, so we refuse to do that unless the link resolves to somewhere inside the root. We resolve
+// it with cap-std, as we do for the archive's own links, since a plain path check can be fooled by
+// links that point at other links. The last part of the path is allowed to be any symlink when we
+// are about to replace it with a new file or symlink, since we remove the old one first and never
+// write through it.
+fn check_for_symlinks_in_install_path(
+    root: &Dir,
+    install_root: &Path,
+    rel_path: &Path,
+    replacing_last_part: bool,
+) -> Result<()> {
+    let parts = rel_path.components().collect::<Vec<_>>();
+    let mut path = install_root.to_path_buf();
+    let mut rel = PathBuf::new();
+    for (i, part) in parts.iter().enumerate() {
+        path.push(part);
+        rel.push(part);
+        if replacing_last_part && i == parts.len() - 1 {
+            break;
+        }
+        if !fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            continue;
+        }
+        match root.metadata(&rel) {
+            Ok(_) => debug!(
+                "{} is a symlink that points inside the install directory",
+                path.display()
+            ),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && e.raw_os_error().is_none() => {
+                return Err(anyhow!(
+                    "cannot install into {} because {} is a symlink that leads outside the install directory, so writing through it is not safe (a link with an absolute path counts as leading outside)",
+                    install_root.display(),
+                    path.display(),
+                ));
+            }
+            Err(e) => {
+                return Err(anyhow::Error::new(e).context(format!(
+                    "cannot install into {} because {} is a symlink that ubi could not resolve",
+                    install_root.display(),
+                    path.display(),
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_family = "unix")]
+fn check_installed_symlink(root: &Dir, rel_path: &Path, installed_at: &Path) -> Result<()> {
+    match root.metadata(rel_path) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied && e.raw_os_error().is_none() => {
+            fs::remove_file(installed_at).with_context(|| {
+                format!(
+                    "failed to remove the symlink at {}, which leads outside the install directory",
+                    installed_at.display()
+                )
+            })?;
+            Err(anyhow!(
+                "the symlink at {} in the archive leads outside the install directory once it's installed at {}, because of an existing symlink in the install directory",
+                rel_path.display(),
+                installed_at.display(),
+            ))
+        }
+        // A link that doesn't resolve yet is fine for now. `check_extracted_symlinks` already
+        // checked that it can't lead outside the archive, and we check it again once everything
+        // is installed.
+        _ => Ok(()),
+    }
+}
+
+// We check every link in the archive before we copy anything, so that a bad link doesn't leave a
+// partial install behind. We resolve the links with cap-std, which resolves a path the way the OS
+// does but fails if any step leaves the dir it was opened on. That matters because we strip the
+// archive's top-level dir when we install. A link like `../../project/x` leaves the top-level dir
+// and comes back in by its name, so it stays inside the archive. But once installed, it points
+// outside the install dir. Plain path checks on the resolved link can't catch that.
+fn check_extracted_symlinks(copy_from: &Path) -> Result<()> {
+    if fs::symlink_metadata(copy_from).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(anyhow!(
+            "the top-level directory in the archive, {}, is a symlink, which ubi will not install",
+            file_name_for_error(copy_from),
+        ));
+    }
+
+    let root = Dir::open_ambient_dir(copy_from, ambient_authority())
+        .with_context(|| format!("failed to open the directory {}", copy_from.display()))?;
+    for entry in WalkDir::new(copy_from) {
+        let entry = entry.with_context(|| {
+            format!(
+                "failed to read the extracted contents in {}",
+                copy_from.display()
+            )
+        })?;
+        if !entry.file_type().is_symlink() {
+            continue;
+        }
+
+        let link = entry.path();
+        let rel_link = link.strip_prefix(copy_from).with_context(|| {
+            format!(
+                "failed to strip prefix {} from path {}",
+                copy_from.display(),
+                link.display()
+            )
+        })?;
+        let target = fs::read_link(link)
+            .with_context(|| format!("failed to read the symlink at {}", link.display()))?;
+        match root.metadata(rel_link) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                check_broken_symlink(&root, rel_link, &target)?;
+            }
+            Err(e) => return Err(symlink_error(e, rel_link, &target)),
+        }
+    }
+
+    Ok(())
+}
+
+// cap-std can't resolve a broken link, so we resolve the target one part at a time until we reach a
+// part that doesn't exist. After that part we only allow plain names, which can only go deeper. A
+// `..` there would undo the missing part, and the missing part might exist in the install dir,
+// maybe as a link, so we couldn't tell where the rest of the path goes.
+fn check_broken_symlink(root: &Dir, rel_link: &Path, target: &Path) -> Result<()> {
+    let mut path = rel_link.parent().unwrap_or(Path::new("")).to_path_buf();
+    let mut parts = target.components();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        match root.metadata(&path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if parts.all(|p| matches!(p, Component::Normal(_))) {
+                    return Ok(());
+                }
+                return Err(anyhow!(
+                    "the symlink at {} in the archive points to {}, which uses `..` after a part that doesn't exist or is a broken link, so ubi can't tell where it points",
+                    rel_link.display(),
+                    target.display(),
+                ));
+            }
+            Err(e) => return Err(symlink_error(e, rel_link, target)),
+        }
+    }
+
+    // Every part of the target exists, so the link should have resolved. Something must have
+    // changed the temp dir while we were checking it.
+    Err(anyhow!(
+        "failed to resolve the symlink at {}, which points to {}",
+        rel_link.display(),
+        target.display(),
+    ))
+}
+
+// cap-std reports a path that leaves the dir as a permission error with no OS error code. A real
+// permission error from the OS has a code, and we don't want to call that an escape.
+fn symlink_error(e: io::Error, rel_link: &Path, target: &Path) -> anyhow::Error {
+    let message = if e.kind() == io::ErrorKind::PermissionDenied && e.raw_os_error().is_none() {
+        format!(
+            "the symlink at {} in the archive points outside the install directory, to {}",
+            rel_link.display(),
+            target.display(),
+        )
+    } else {
+        format!("failed to resolve the symlink at {}", rel_link.display())
+    };
+    anyhow::Error::new(e).context(message)
+}
+
+fn file_name_for_error(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+// A file or link can only replace a directory from an earlier install if the directory is empty,
+// because we won't delete a tree that may hold the user's own files. Older versions of ubi
+// installed a link to a directory as an empty directory, so that case is fine. But a directory in
+// one release may be a link or a file in the next. We check every entry before copying anything,
+// so that this error doesn't leave a half-done install.
+fn check_for_dirs_in_the_way(copy_from: &Path, install_root: &Path) -> Result<()> {
+    // We look in the install root with cap-std so that we don't follow an existing link out of
+    // it, which could have us tell the user to remove a directory somewhere else. cap-std returns
+    // an error for a path that leads out of the root, so we skip that entry, and the copy reports
+    // the link before it writes anything there.
+    let root = match Dir::open_ambient_dir(install_root, ambient_authority()) {
+        Ok(root) => root,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(
+                anyhow::Error::new(e).context(format!("failed to open {}", install_root.display()))
+            );
+        }
+    };
+
+    for entry in WalkDir::new(copy_from).min_depth(1) {
+        let entry = entry.with_context(|| {
+            format!(
+                "failed to read the extracted contents in {}",
+                copy_from.display()
+            )
+        })?;
+        let file_type = entry.file_type();
+        if file_type.is_dir() {
+            continue;
+        }
+        // On Windows a link to a directory is installed as a directory, so one already there is
+        // fine.
+        #[cfg(target_family = "windows")]
+        if file_type.is_symlink() && entry.path().is_dir() {
+            continue;
+        }
+
+        let rel_path = entry.path().strip_prefix(copy_from).with_context(|| {
+            format!(
+                "failed to strip prefix {} from path {}",
+                copy_from.display(),
+                entry.path().display()
+            )
+        })?;
+        if !root.symlink_metadata(rel_path).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        let is_empty = root
+            .read_dir(rel_path)
+            .map(|mut entries| entries.next().is_none())
+            .with_context(|| {
+                format!(
+                    "failed to read the directory at {}",
+                    install_root.join(rel_path).display()
+                )
+            })?;
+        if !is_empty {
+            return Err(anyhow!(
+                "cannot install into {} because {} is a directory that is not empty, but the archive has a {} there; remove the directory and run ubi again",
+                install_root.display(),
+                install_root.join(rel_path).display(),
+                if file_type.is_symlink() {
+                    "symlink"
+                } else {
+                    "file"
+                },
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(target_family = "unix")]
+fn copy_symlink(from: &Path, to: &Path) -> Result<()> {
+    let target = fs::read_link(from)
+        .with_context(|| format!("failed to read the symlink at {}", from.display()))?;
+    debug!(
+        "creating symlink {} pointing to {}",
+        to.display(),
+        target.display()
+    );
+    // Creating a symlink fails if something is already at the path, so we remove an old file, link
+    // or empty directory left from an earlier install.
+    remove_empty_dir_in_the_way(to)?;
+    if fs::symlink_metadata(to).is_ok() {
+        fs::remove_file(to)
+            .with_context(|| format!("failed to remove the old file at {}", to.display()))?;
+    }
+    std::os::unix::fs::symlink(&target, to).with_context(|| {
+        format!(
+            "failed to create a symlink at {} pointing to {}",
+            to.display(),
+            target.display()
+        )
+    })
+}
+
+// Creating symlinks on Windows needs special rights, so we copy the file the link points to. For a
+// link to a directory we only create an empty directory. The walk in `copy_extracted_contents`
+// does not follow links, so nothing is copied into it.
+#[cfg(target_family = "windows")]
+fn copy_symlink(from: &Path, to: &Path) -> Result<()> {
+    if from.is_dir() {
+        return create_dir_all(to)
+            .with_context(|| format!("failed to create directory at {}", to.display()));
+    }
+    remove_empty_dir_in_the_way(to)?;
+    fs::copy(from, to)
+        .with_context(|| {
+            format!(
+                "failed to copy file from {} to {}",
+                from.display(),
+                to.display()
+            )
+        })
+        .map(|_| ())
+}
+
+// Older versions of ubi installed a link to a directory as an empty directory, so a reinstall
+// finds one where the archive now has a link or a file. `check_for_dirs_in_the_way` has already
+// made sure that any directory in the way is empty. `fs::remove_dir` also fails on a directory
+// that is not empty, so this can never delete files.
+fn remove_empty_dir_in_the_way(path: &Path) -> Result<()> {
+    if fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        debug!("removing the empty directory at {}", path.display());
+        fs::remove_dir(path)
+            .with_context(|| format!("failed to remove the directory at {}", path.display()))?;
+    }
+    Ok(())
 }
 
 impl Installer for ArchiveInstaller {
@@ -1379,6 +1763,711 @@ mod tests {
             assert!(exe.is_file());
         }
 
+        Ok(())
+    }
+
+    #[cfg(target_family = "unix")]
+    #[rstest]
+    #[case::tarball("project.tar.gz")]
+    #[case::zip("project.zip")]
+    fn archive_installer_keeps_symlinks(#[case] archive_name: &str) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join(archive_name);
+        write_archive(
+            &archive_path,
+            &[
+                ("project/bin/tool-alias", "tool"),
+                ("project/lib/current", "v1"),
+                ("project/bin/dangling", "missing"),
+                ("project/bin/v1", "../lib/v1"),
+                ("project/bin/up", ".."),
+                ("project/bin/via-up", "up/lib/v1"),
+                ("project/bin/dangling-via-up", "up/lib/missing/deeper"),
+                ("project/bin/via-dangling", "dangling/deeper"),
+            ],
+        )?;
+
+        let install_root = td.path().join("installed");
+        let installer = ArchiveInstaller::new(String::from("project"), install_root.clone());
+        installer.install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path,
+        })?;
+
+        for (link, target) in [
+            ("bin/tool-alias", "tool"),
+            ("lib/current", "v1"),
+            ("bin/dangling", "missing"),
+            ("bin/v1", "../lib/v1"),
+            ("bin/up", ".."),
+            ("bin/via-up", "up/lib/v1"),
+            ("bin/dangling-via-up", "up/lib/missing/deeper"),
+            ("bin/via-dangling", "dangling/deeper"),
+        ] {
+            let path = install_root.join(link);
+            let meta = fs::symlink_metadata(&path)
+                .with_context(|| format!("{} should exist", path.display()))?;
+            assert!(meta.file_type().is_symlink(), "{link} is a symlink");
+            assert_eq!(
+                fs::read_link(&path)?,
+                PathBuf::from(target),
+                "{link} target"
+            );
+        }
+        assert!(install_root.join("bin/tool").is_file());
+        assert!(install_root.join("lib/v1/data").is_file());
+
+        Ok(())
+    }
+
+    // The `zip` crate refuses some of these links itself, before our own check sees them, so those
+    // cases expect its error instead of ours.
+    #[cfg(target_family = "unix")]
+    #[rstest]
+    #[case::absolute_tarball("project.tar.gz", "/etc/passwd", OUTSIDE_INSTALL_DIR)]
+    #[case::absolute_zip("project.zip", "/etc/passwd", ZIP_SYMLINK_ESCAPES)]
+    #[case::parent_dirs_tarball("project.tar.gz", "../../outside", OUTSIDE_INSTALL_DIR)]
+    #[case::parent_dirs_zip("project.zip", "../../outside", OUTSIDE_INSTALL_DIR)]
+    // The first link points at the install root, which is fine by itself. But the OS follows `up`
+    // before it applies the `..` after it, so the second link points outside the root.
+    #[case::chain_tarball("project.tar.gz", "up/../../outside", OUTSIDE_INSTALL_DIR)]
+    #[case::chain_zip("project.zip", "up/../../outside", ZIP_PATH_ESCAPES)]
+    #[case::broken_parent_dirs(
+        "project.tar.gz",
+        "missing/../../../outside",
+        "uses `..` after a part that doesn't exist"
+    )]
+    #[case::broken_absolute("project.tar.gz", "/nonexistent/outside", OUTSIDE_INSTALL_DIR)]
+    // We strip the top-level `project` dir when we install. So a link that climbs out of it and
+    // comes back in by name stays inside the archive, but it points outside the install root.
+    #[case::through_top_dir_tarball("project.tar.gz", "../../project/outside", OUTSIDE_INSTALL_DIR)]
+    #[case::through_top_dir_zip("project.zip", "../../project/outside", OUTSIDE_INSTALL_DIR)]
+    #[case::through_top_dir_to_a_file(
+        "project.tar.gz",
+        "../../project/bin/tool",
+        OUTSIDE_INSTALL_DIR
+    )]
+    #[case::chain_through_top_dir_tarball(
+        "project.tar.gz",
+        "up/../project/outside",
+        OUTSIDE_INSTALL_DIR
+    )]
+    #[case::chain_through_top_dir_zip("project.zip", "up/../project/outside", OUTSIDE_INSTALL_DIR)]
+    fn archive_installer_rejects_symlinks_that_leave_the_install_root(
+        #[case] archive_name: &str,
+        #[case] target: &str,
+        #[case] expect_err: &str,
+    ) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join(archive_name);
+        write_archive(
+            &archive_path,
+            &[("project/bin/up", ".."), ("project/bin/escape", target)],
+        )?;
+
+        let install_root = td.path().join("installed");
+        let installer = ArchiveInstaller::new(String::from("project"), install_root.clone());
+        let err = installer
+            .install(&Download {
+                _temp_dir: tempdir()?,
+                archive_path,
+            })
+            .unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains(expect_err), "got error: {err}");
+        // We check the whole archive before installing anything, so a bad link doesn't leave a
+        // partial install behind.
+        assert!(
+            !install_root.exists(),
+            "nothing was installed to {}",
+            install_root.display(),
+        );
+
+        Ok(())
+    }
+
+    // With no single top-level dir, we install the temp dir itself, so that is the dir a link must
+    // stay in.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn archive_installer_rejects_symlinks_that_leave_the_install_root_with_no_top_level_dir(
+    ) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join("project.tar.gz");
+        write_archive_with_files(
+            &archive_path,
+            &["bin/tool", "lib/v1/data"],
+            &[("bin/escape", "../../outside")],
+        )?;
+
+        let install_root = td.path().join("installed");
+        let installer = ArchiveInstaller::new(String::from("project"), install_root.clone());
+        let err = installer
+            .install(&Download {
+                _temp_dir: tempdir()?,
+                archive_path,
+            })
+            .unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains(OUTSIDE_INSTALL_DIR), "got error: {err}");
+        assert!(!install_root.exists());
+
+        Ok(())
+    }
+
+    #[cfg(target_family = "unix")]
+    #[rstest]
+    #[case::loop_(&[("project/bin/a", "b"), ("project/bin/b", "a")], "failed to resolve the symlink")]
+    #[case::link_to_broken_link(
+        &[("project/bin/broken", "missing"), ("project/bin/x", "broken/../../outside")],
+        "uses `..` after a part that doesn't exist",
+    )]
+    fn archive_installer_rejects_links_it_cannot_check(
+        #[case] links: &[(&str, &str)],
+        #[case] expect_err: &str,
+    ) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join("project.tar.gz");
+        write_archive(&archive_path, links)?;
+
+        let install_root = td.path().join("installed");
+        let installer = ArchiveInstaller::new(String::from("project"), install_root.clone());
+        let err = installer
+            .install(&Download {
+                _temp_dir: tempdir()?,
+                archive_path,
+            })
+            .unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains(expect_err), "got error: {err}");
+        assert!(!install_root.exists());
+
+        Ok(())
+    }
+
+    // Installing over an earlier install has to replace the old links, not write through them.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn archive_installer_replaces_symlinks_on_reinstall() -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join("project.tar.gz");
+        write_archive(&archive_path, &[("project/bin/tool-alias", "tool")])?;
+
+        let install_root = td.path().join("installed");
+        let installer = ArchiveInstaller::new(String::from("project"), install_root.clone());
+        for _ in 0..2 {
+            installer.install(&Download {
+                _temp_dir: tempdir()?,
+                archive_path: archive_path.clone(),
+            })?;
+        }
+        assert_eq!(
+            fs::read_link(install_root.join("bin/tool-alias"))?,
+            PathBuf::from("tool"),
+        );
+
+        Ok(())
+    }
+
+    // A link left by an earlier install must not let this install write outside the install root.
+    // The chained case is why we resolve links with cap-std instead of looking at one link's
+    // target.
+    #[cfg(target_family = "unix")]
+    #[rstest]
+    #[case::absolute(&[("lib", "ABSOLUTE_OUTSIDE")])]
+    #[case::relative(&[("lib", "../outside")])]
+    #[case::chained(&[("share", "../outside"), ("lib", "share")])]
+    fn archive_installer_does_not_write_through_an_existing_symlink(
+        #[case] links: &[(&str, &str)],
+    ) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join("project.tar.gz");
+        write_archive(&archive_path, &[])?;
+
+        let outside = td.path().join("outside");
+        create_dir_all(&outside)?;
+        let install_root = td.path().join("installed");
+        create_dir_all(&install_root)?;
+        for (link, target) in links {
+            let target = if *target == "ABSOLUTE_OUTSIDE" {
+                outside.clone()
+            } else {
+                PathBuf::from(target)
+            };
+            symlink(target, install_root.join(link))?;
+        }
+
+        let installer = ArchiveInstaller::new(String::from("project"), install_root.clone());
+        let err = installer
+            .install(&Download {
+                _temp_dir: tempdir()?,
+                archive_path,
+            })
+            .unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("leads outside"), "got error: {err}");
+        assert!(
+            fs::read_dir(&outside)?.next().is_none(),
+            "nothing was written to {}",
+            outside.display(),
+        );
+
+        Ok(())
+    }
+
+    // We can't write through a link that doesn't resolve, so we say so instead of failing later
+    // with a less clear error.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn archive_installer_does_not_write_through_a_broken_symlink() -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join("project.tar.gz");
+        write_archive(&archive_path, &[])?;
+
+        let install_root = td.path().join("installed");
+        create_dir_all(&install_root)?;
+        symlink("missing", install_root.join("lib"))?;
+
+        let installer = ArchiveInstaller::new(String::from("project"), install_root.clone());
+        let err = installer
+            .install(&Download {
+                _temp_dir: tempdir()?,
+                archive_path,
+            })
+            .unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("could not resolve"), "got error: {err}");
+
+        Ok(())
+    }
+
+    // An archive link that stays inside the archive can lead outside the install root once it's
+    // installed, if an existing link in the root moves it to a shallower dir. Here the archive's
+    // `lib/v1/up` points to `../../bin/tool`, which is inside the archive. But `lib/v1` in the
+    // install root is a link to `v1-real` one level up, so from there `../../bin/tool` is outside.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn archive_installer_rejects_a_link_that_an_existing_link_moves_outside() -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join("project.tar.gz");
+        write_archive(&archive_path, &[("project/lib/v1/up", "../../bin/tool")])?;
+
+        let install_root = td.path().join("installed");
+        create_dir_all(install_root.join("v1-real"))?;
+        create_dir_all(install_root.join("lib"))?;
+        symlink("../v1-real", install_root.join("lib").join("v1"))?;
+
+        let installer = ArchiveInstaller::new(String::from("project"), install_root.clone());
+        let err = installer
+            .install(&Download {
+                _temp_dir: tempdir()?,
+                archive_path,
+            })
+            .unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("leads outside the install directory once it's installed"),
+            "got error: {err}"
+        );
+        assert!(fs::symlink_metadata(install_root.join("v1-real").join("up")).is_err());
+
+        Ok(())
+    }
+
+    // A link can also end up outside the install root after we install it. Here the archive's
+    // `up` points to `z/b/../../y`, which is the archive's own `y`. But `z` in the install root is
+    // a link to `.`, so `z/b` is made one level up from where the archive has it, and from there
+    // `../../y` is outside. Entries are installed in name order, so `up` goes in before `z/b`
+    // exists. It doesn't resolve yet, so only the check at the end catches it. There are two such
+    // links, since we must not stop at the first one and leave the other behind.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn archive_installer_rejects_a_link_that_a_later_entry_moves_outside() -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join("project.tar.gz");
+        write_archive_with_files(
+            &archive_path,
+            &["project/z/b/f", "project/y"],
+            &[
+                ("project/up", "z/b/../../y"),
+                ("project/up2", "z/b/../../y"),
+            ],
+        )?;
+        fs::write(td.path().join("y"), "outside")?;
+
+        let install_root = td.path().join("installed");
+        create_dir_all(&install_root)?;
+        symlink(".", install_root.join("z"))?;
+
+        let installer = ArchiveInstaller::new(String::from("project"), install_root.clone());
+        let err = installer
+            .install(&Download {
+                _temp_dir: tempdir()?,
+                archive_path,
+            })
+            .unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("leads outside the install directory once it's installed"),
+            "got error: {err}"
+        );
+        assert!(fs::symlink_metadata(install_root.join("up")).is_err());
+        assert!(fs::symlink_metadata(install_root.join("up2")).is_err());
+        assert_eq!(fs::read_to_string(td.path().join("y"))?, "outside");
+
+        Ok(())
+    }
+
+    // A link that's already in the install dir and points inside it is safe to write through. Some
+    // systems ship one, like Debian's `/usr/local/man -> share/man`, and users may make their own.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn archive_installer_writes_through_an_existing_symlink_inside_the_install_root() -> Result<()>
+    {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join("project.tar.gz");
+        write_archive(&archive_path, &[])?;
+
+        let install_root = td.path().join("installed");
+        create_dir_all(install_root.join("share").join("lib"))?;
+        symlink(Path::new("share").join("lib"), install_root.join("lib"))?;
+
+        let installer = ArchiveInstaller::new(String::from("project"), install_root.clone());
+        installer.install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path,
+        })?;
+
+        assert!(fs::symlink_metadata(install_root.join("lib"))?
+            .file_type()
+            .is_symlink());
+        assert!(install_root
+            .join("share")
+            .join("lib")
+            .join("v1")
+            .join("data")
+            .is_file());
+
+        Ok(())
+    }
+
+    // When an entry was a link in the last install and is a file in this one, we replace the link
+    // with the file.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn archive_installer_replaces_a_symlink_with_a_file_on_reinstall() -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let install_root = td.path().join("installed");
+
+        let v1 = td.path().join("v1.tar.gz");
+        write_archive(&v1, &[("project/bin/alias", "tool")])?;
+        let v2 = td.path().join("v2.tar.gz");
+        write_archive_with_files(
+            &v2,
+            &[
+                "project/bin/alias",
+                "project/bin/tool",
+                "project/lib/v1/data",
+            ],
+            &[],
+        )?;
+
+        for archive_path in [v1, v2] {
+            let installer = ArchiveInstaller::new(String::from("project"), install_root.clone());
+            installer.install(&Download {
+                _temp_dir: tempdir()?,
+                archive_path,
+            })?;
+        }
+
+        let alias = install_root.join("bin").join("alias");
+        assert!(fs::symlink_metadata(&alias)?.file_type().is_file());
+
+        Ok(())
+    }
+
+    // Older versions of ubi installed a link to a directory as an empty directory, so a reinstall
+    // finds one where the archive has a link. We replace it, and do the same for a file.
+    #[cfg(target_family = "unix")]
+    #[rstest]
+    #[case::symlink(&["project/lib/v1/data"], &[("project/lib/current", "v1")])]
+    #[case::file(&["project/lib/current"], &[])]
+    fn archive_installer_replaces_an_empty_dir_in_the_way(
+        #[case] files: &[&str],
+        #[case] links: &[(&str, &str)],
+    ) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let install_root = td.path().join("installed");
+        let current = install_root.join("lib").join("current");
+        create_dir_all(&current)?;
+
+        let archive_path = td.path().join("project.tar.gz");
+        write_archive_with_files(&archive_path, files, links)?;
+        ArchiveInstaller::new(String::from("project"), install_root.clone()).install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path,
+        })?;
+
+        let meta = fs::symlink_metadata(&current)?;
+        if links.is_empty() {
+            assert!(meta.is_file());
+        } else {
+            assert!(meta.file_type().is_symlink());
+            assert!(current.join("data").is_file());
+        }
+
+        Ok(())
+    }
+
+    // A directory with files in it where the archive has a link or a file can't be replaced
+    // without deleting the tree, so we fail before copying anything.
+    #[cfg(target_family = "unix")]
+    #[rstest]
+    #[case::symlink(&["project/lib/v1/data"], &[("project/lib/current", "v1")], "symlink")]
+    #[case::file(&["project/lib/current"], &[], "file")]
+    fn archive_installer_fails_early_when_a_dir_is_in_the_way(
+        #[case] v2_files: &[&str],
+        #[case] v2_links: &[(&str, &str)],
+        #[case] kind: &str,
+    ) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let install_root = td.path().join("installed");
+
+        let v1 = td.path().join("v1.tar.gz");
+        write_archive_with_files(&v1, &["project/lib/current/data"], &[])?;
+        ArchiveInstaller::new(String::from("project"), install_root.clone()).install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path: v1,
+        })?;
+
+        let v2 = td.path().join("v2.tar.gz");
+        let mut files = vec!["project/bin/new"];
+        files.extend_from_slice(v2_files);
+        write_archive_with_files(&v2, &files, v2_links)?;
+        let err = ArchiveInstaller::new(String::from("project"), install_root.clone())
+            .install(&Download {
+                _temp_dir: tempdir()?,
+                archive_path: v2,
+            })
+            .unwrap_err();
+
+        let current = install_root.join("lib").join("current");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "cannot install into {} because {} is a directory that is not empty, but the archive has a {kind} there; remove the directory and run ubi again",
+                install_root.display(),
+                current.display(),
+            ),
+        );
+        // Without the check, the copy fails with a different message when it tries to remove the
+        // dir. Whether bin/new was copied before that depends on the order the walk returns
+        // entries in.
+        assert!(current.join("data").is_file());
+        assert!(!install_root.join("bin").exists());
+
+        Ok(())
+    }
+
+    // A directory reached through an existing link that leads outside the install root is not
+    // ours to remove or to tell the user to remove. The copy reports the link instead.
+    #[cfg(target_family = "unix")]
+    #[rstest]
+    #[case::empty(false)]
+    #[case::not_empty(true)]
+    fn archive_installer_does_not_look_for_dirs_in_the_way_outside_the_root(
+        #[case] has_a_file: bool,
+    ) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let install_root = td.path().join("installed");
+        let outside = td.path().join("outside");
+        create_dir_all(outside.join("current"))?;
+        if has_a_file {
+            fs::write(outside.join("current").join("data"), "abc")?;
+        }
+        create_dir_all(&install_root)?;
+        std::os::unix::fs::symlink(&outside, install_root.join("lib"))?;
+
+        let archive_path = td.path().join("project.tar.gz");
+        write_archive_with_files(&archive_path, &["project/lib/current"], &[])?;
+        let err = ArchiveInstaller::new(String::from("project"), install_root.clone())
+            .install(&Download {
+                _temp_dir: tempdir()?,
+                archive_path,
+            })
+            .unwrap_err();
+
+        assert!(
+            err.to_string()
+                .contains("is a symlink that leads outside the install directory"),
+            "{err}",
+        );
+        assert!(outside.join("current").is_dir());
+
+        Ok(())
+    }
+
+    // A link at the path of a file we're installing is replaced, not written through, even when it
+    // points outside the install dir.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn archive_installer_does_not_write_through_a_symlink_at_a_file_path() -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join("project.tar.gz");
+        write_archive(&archive_path, &[])?;
+
+        let outside = td.path().join("outside");
+        fs::write(&outside, "outside")?;
+        let install_root = td.path().join("installed");
+        create_dir_all(install_root.join("bin"))?;
+        symlink(&outside, install_root.join("bin").join("tool"))?;
+
+        let installer = ArchiveInstaller::new(String::from("project"), install_root.clone());
+        installer.install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path,
+        })?;
+
+        let tool = install_root.join("bin").join("tool");
+        assert!(fs::symlink_metadata(&tool)?.file_type().is_file());
+        assert_eq!(fs::read_to_string(&outside)?, "outside");
+
+        Ok(())
+    }
+
+    // If the archive's only top-level entry is a link, we must not follow it and copy whatever it
+    // points to into the install root.
+    // As above, the `zip` crate refuses this link itself.
+    #[cfg(target_family = "unix")]
+    #[rstest]
+    #[case::tarball(
+        "project.tar.gz",
+        "top-level directory in the archive, project, is a symlink"
+    )]
+    #[case::zip("project.zip", ZIP_SYMLINK_ESCAPES)]
+    fn archive_installer_does_not_follow_a_top_level_symlink(
+        #[case] archive_name: &str,
+        #[case] expect_err: &str,
+    ) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let outside = td.path().join("outside");
+        create_dir_all(&outside)?;
+        fs::write(outside.join("secret"), "abc")?;
+
+        let archive_path = td.path().join(archive_name);
+        let outside_str = outside.to_string_lossy();
+        write_archive_with_files(&archive_path, &[], &[("project", outside_str.as_ref())])?;
+
+        let install_root = td.path().join("installed");
+        let installer = ArchiveInstaller::new(String::from("project"), install_root.clone());
+        let res = installer.install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path,
+        });
+        let err = format!("{:#}", res.unwrap_err());
+        assert!(err.contains(expect_err), "got error: {err}");
+        assert!(!install_root.join("secret").exists());
+
+        Ok(())
+    }
+
+    // Every archive gets the same two files, `project/bin/tool` and `project/lib/v1/data`, plus
+    // the given `(name, target)` symlinks.
+    #[cfg(target_family = "unix")]
+    fn write_archive(path: &Path, links: &[(&str, &str)]) -> Result<()> {
+        write_archive_with_files(path, &ARCHIVE_FILES, links)
+    }
+
+    #[cfg(target_family = "unix")]
+    fn write_archive_with_files(path: &Path, files: &[&str], links: &[(&str, &str)]) -> Result<()> {
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            write_zip(path, files, links)
+        } else {
+            write_tarball(path, files, links)
+        }
+    }
+
+    #[cfg(target_family = "unix")]
+    const ARCHIVE_FILES: [&str; 2] = ["project/bin/tool", "project/lib/v1/data"];
+
+    #[cfg(target_family = "unix")]
+    const OUTSIDE_INSTALL_DIR: &str = "points outside the install directory";
+    #[cfg(target_family = "unix")]
+    const ZIP_SYMLINK_ESCAPES: &str = "Symlink target escapes the destination directory";
+    #[cfg(target_family = "unix")]
+    const ZIP_PATH_ESCAPES: &str = "Path escapes the destination directory";
+
+    #[cfg(target_family = "unix")]
+    fn write_tarball(path: &Path, files: &[&str], links: &[(&str, &str)]) -> Result<()> {
+        let mut builder = binstall_tar::Builder::new(flate2::write::GzEncoder::new(
+            File::create(path)?,
+            flate2::Compression::default(),
+        ));
+        for name in files {
+            let mut header = binstall_tar::Header::new_gnu();
+            header.set_size(3);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder.append_data(&mut header, name, &b"abc"[..])?;
+        }
+        for (name, target) in links {
+            let mut header = binstall_tar::Header::new_gnu();
+            header.set_entry_type(binstall_tar::EntryType::Symlink);
+            header.set_size(0);
+            header.set_mode(0o777);
+            builder.append_link(&mut header, name, target)?;
+        }
+        builder.into_inner()?.finish()?;
+        Ok(())
+    }
+
+    #[cfg(target_family = "unix")]
+    fn write_zip(path: &Path, files: &[&str], links: &[(&str, &str)]) -> Result<()> {
+        let mut zip = zip::ZipWriter::new(File::create(path)?);
+        let options = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+        for name in files {
+            zip.start_file(name, options)?;
+            zip.write_all(b"abc")?;
+        }
+        for (name, target) in links {
+            zip.add_symlink(*name, *target, options)?;
+        }
+        zip.finish()?;
         Ok(())
     }
 

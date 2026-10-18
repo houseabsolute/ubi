@@ -2,6 +2,19 @@
 
 ## NEXT - TBD
 
+- Fixed a bug where `--extract-all` did not keep symlinks on Unix. A link to a directory became an
+  empty directory, a link to a file became a copy, and a broken link stopped the install partway
+  through. This was a regression in 0.7.0. `ubi` now checks every link in the archive before it
+  installs anything, and refuses to install an archive with a link that points outside the install
+  directory. It also refuses to write through a symlink that is already in the install directory and
+  leads outside it. A link like Debian's `/usr/local/man -> share/man`, which stays inside, is fine.
+  If a file in the archive is at a path that is a symlink, maybe from an earlier install, `ubi`
+  replaces the link with the file. If a directory is in the way of a link or file in the archive,
+  `ubi` removes it when it is empty. Older versions of `ubi` installed a link to a directory as an
+  empty directory, so a reinstall over one of those just works. If the directory is not empty, `ubi`
+  stops before it installs anything and asks you to remove it. On Windows, creating links needs
+  special rights, so `ubi` still copies the file each link points to. A link to a directory becomes
+  an empty directory there.
 - Fixed a bug where, on Windows, `ubi` installed some executables without a `.exe` extension, so
   Windows could not run them. This affected assets that are a single compressed file (`.gz`, `.bz`,
   `.bz2`, `.xz` and `.zst`) and bare files with no extension. This was a regression in 0.5.0.
