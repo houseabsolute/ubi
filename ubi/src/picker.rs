@@ -273,12 +273,16 @@ impl<'a> AssetPicker<'a> {
         libc_matches
     }
 
+    // Target triples for some arches add an ABI right after the libc, e.g. `gnueabihf`, `gnux32`
+    // or `muslabi64`, so we allow those suffixes here.
     fn glibc_regex() -> &'static Lazy<Regex> {
-        regex!(r"(?i:(?:\b|_)(?:gnu|glibc)(?:\b|_))")
+        regex!(
+            r"(?i:(?:\b|_)(?:gnu(?:eabihf|eabi|abi64|abin32|abiv2hf|abiv2|elfv2|x32|spe|sf)?|glibc)(?:\b|_))"
+        )
     }
 
     fn musl_regex() -> &'static Lazy<Regex> {
-        regex!(r"(?i:(?:\b|_)(?:alpine|musl)(?:\b|_))")
+        regex!(r"(?i:(?:\b|_)(?:alpine|musl(?:eabihf|eabi|abi64|abin32|spe|sf)?)(?:\b|_))")
     }
 
     fn libc_name(&mut self) -> &'static str {
@@ -730,6 +734,62 @@ mod test {
         None,
         1
     )]
+    #[case::armv7_unknown_linux_musleabihf_pick_the_musleabihf_asset_over_gnueabihf(
+        "armv7-unknown-linux-musleabihf",
+        &[
+            "ripgrep-14.1.1-armv7-unknown-linux-gnueabihf.tar.gz",
+            "ripgrep-14.1.1-armv7-unknown-linux-musleabihf.tar.gz",
+        ],
+        None,
+        None,
+        1
+    )]
+    #[case::armv7_unknown_linux_musleabi_pick_the_musleabi_asset_over_gnueabi(
+        "armv7-unknown-linux-musleabi",
+        &[
+            "project-armv7-unknown-linux-gnueabi.tar.gz",
+            "project-armv7-unknown-linux-musleabi.tar.gz",
+        ],
+        None,
+        None,
+        1
+    )]
+    #[case::mips64_unknown_linux_muslabi64_pick_the_muslabi64_asset_over_gnuabi64(
+        "mips64-unknown-linux-muslabi64",
+        &[
+            "tool-mips64-unknown-linux-gnuabi64.tar.gz",
+            "tool-mips64-unknown-linux-muslabi64.tar.gz",
+        ],
+        None,
+        None,
+        1
+    )]
+    #[case::armv7_unknown_linux_musleabihf_pick_the_musleabihf_asset_over_unspecified_libc(
+        "armv7-unknown-linux-musleabihf",
+        &["project-armv7-linux.tar.gz", "project-linux-armv7-musleabihf.tar.gz"],
+        None,
+        None,
+        1
+    )]
+    // Without an ABI suffix in the glibc regex, the gnueabihf asset would not be filtered out. Since
+    // neither asset says musl, both would be kept, and the glibc asset sorts first.
+    #[case::armv7_unknown_linux_musleabihf_pick_the_unspecified_libc_asset_over_gnueabihf(
+        "armv7-unknown-linux-musleabihf",
+        &[
+            "project-armv7-unknown-linux-gnueabihf.tar.gz",
+            "project-armv7-unknown-linux.tar.gz",
+        ],
+        None,
+        None,
+        1
+    )]
+    #[case::mips64_unknown_linux_muslabi64_pick_the_unspecified_libc_asset_over_gnuabi64(
+        "mips64-unknown-linux-muslabi64",
+        &["tool-mips64-linux-gnuabi64.tar.gz", "tool-mips64-linux.tar.gz"],
+        None,
+        None,
+        1
+    )]
     #[case::project_aarch64_unknown_linux_pick_the_non_Android_asset_when_not_on_Android(
         "aarch64-unknown-linux-gnu",
         &["project-aarch64-linux-android.tar.gz", "project-aarch64-unknown-linux.tar.gz"],
@@ -792,6 +852,56 @@ mod test {
         assert_eq!(picked_asset.name, asset_names[expect_idx]);
 
         Ok(())
+    }
+
+    // Each ABI suffix that a target triple, from Rust or GNU, puts after the libc name.
+    #[rstest]
+    #[case::gnu("x-linux-gnu.tar.gz")]
+    #[case::gnueabihf("x-linux-gnueabihf.tar.gz")]
+    #[case::gnueabi("x-linux-gnueabi.tar.gz")]
+    #[case::gnuabi64("x-linux-gnuabi64.tar.gz")]
+    #[case::gnuabin32("x-linux-gnuabin32.tar.gz")]
+    #[case::gnuabiv2hf("x-linux-gnuabiv2hf.tar.gz")]
+    #[case::gnuabiv2("x-linux-gnuabiv2.tar.gz")]
+    #[case::gnuelfv2("x-linux-gnuelfv2.tar.gz")]
+    #[case::gnux32("x-linux-gnux32.tar.gz")]
+    #[case::gnuspe("x-linux-gnuspe.tar.gz")]
+    #[case::gnusf("x-linux-gnusf.tar.gz")]
+    #[case::glibc("x-linux-glibc.tar.gz")]
+    #[case::upper_case("x-linux-GNUEABIHF.tar.gz")]
+    #[case::underscores("x_linux_gnueabihf.tar.gz")]
+    fn glibc_regex_matches(#[case] name: &str) {
+        assert!(AssetPicker::glibc_regex().is_match(name));
+        assert!(!AssetPicker::musl_regex().is_match(name));
+    }
+
+    #[rstest]
+    #[case::musl("x-linux-musl.tar.gz")]
+    #[case::musleabihf("x-linux-musleabihf.tar.gz")]
+    #[case::musleabi("x-linux-musleabi.tar.gz")]
+    #[case::muslabi64("x-linux-muslabi64.tar.gz")]
+    #[case::muslabin32("x-linux-muslabin32.tar.gz")]
+    #[case::muslspe("x-linux-muslspe.tar.gz")]
+    #[case::muslsf("x-linux-muslsf.tar.gz")]
+    #[case::alpine("x-alpine.tar.gz")]
+    #[case::upper_case("x-linux-MUSLEABIHF.tar.gz")]
+    #[case::underscores("x_linux_musleabihf.tar.gz")]
+    fn musl_regex_matches(#[case] name: &str) {
+        assert!(AssetPicker::musl_regex().is_match(name));
+        assert!(!AssetPicker::glibc_regex().is_match(name));
+    }
+
+    // A libc name only counts as a whole word, so these must not match.
+    #[rstest]
+    #[case::gnux("x-linux-gnux.tar.gz")]
+    #[case::gnueabihfx("x-linux-gnueabihfx.tar.gz")]
+    #[case::musleabihfx("x-linux-musleabihfx.tar.gz")]
+    #[case::gnu_at_the_start_of_a_word("gnutools-linux.tar.gz")]
+    #[case::gnu_at_the_end_of_a_word("x-linux-libgnu.tar.gz")]
+    #[case::musl_at_the_end_of_a_word("x-linux-libmusl.tar.gz")]
+    fn libc_regexes_do_not_match(#[case] name: &str) {
+        assert!(!AssetPicker::glibc_regex().is_match(name));
+        assert!(!AssetPicker::musl_regex().is_match(name));
     }
 
     #[rstest]
