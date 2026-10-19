@@ -442,8 +442,9 @@ impl OldExe {
         })
     }
 
-    // On Windows, once the new exe is fully written, nothing else in the install can fail. So if
-    // there is a new exe here, it's a partial write, and we replace it with the old one.
+    // The installer writes the new exe to a temp file and renames it into place as its last step,
+    // so a failed install should leave nothing at the exe path. If something is there anyway, the
+    // rename replaces it, since the old exe is the one we know works.
     fn restore(self) {
         debug!("renaming {} to {}", self.old.display(), self.exe.display());
         if let Err(e) = std::fs::rename(&self.old, &self.exe) {
@@ -500,8 +501,10 @@ mod tests {
         Ok(())
     }
 
+    // A failed install should not leave a file at the exe path, but if one is there, we still put
+    // the old exe back.
     #[test]
-    fn a_failed_self_upgrade_replaces_a_partial_new_exe() -> Result<()> {
+    fn a_failed_self_upgrade_replaces_anything_at_the_exe_path() -> Result<()> {
         let td = tempfile::tempdir()?;
         let exe = td.path().join("ubi.exe");
         std::fs::write(&exe, "old")?;

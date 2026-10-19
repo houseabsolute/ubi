@@ -257,8 +257,7 @@ fn ubi_self_upgrade(td: TempDir, ubi: &Path) -> Result<()> {
     ]);
     fs::copy(ubi, ubi_copy.as_path())?;
 
-    #[cfg(target_family = "unix")]
-    let old_stat = fs::metadata(ubi_copy.as_path())?;
+    let old_content = fs::read(ubi_copy.as_path())?;
 
     run_test(
         td.path(),
@@ -267,19 +266,11 @@ fn ubi_self_upgrade(td: TempDir, ubi: &Path) -> Result<()> {
         ubi_copy.clone(),
     )?;
 
-    #[cfg(target_family = "unix")]
-    {
-        let new_stat = fs::metadata(ubi_copy)?;
-        // The "new" version will have an older modified time, since it's the
-        // creation time from the tarball/zip file entry, not the time it's
-        // written to disk after downloading.
-        let old_modified = old_stat.modified()?;
-        let new_modified = new_stat.modified()?;
-        assert!(
-            old_modified > new_modified,
-            "new version of ubi was downloaded ({old_modified:?} > {new_modified:?})",
-        );
-    }
+    // The release we download is never the same build as the one we're testing.
+    assert!(
+        fs::read(ubi_copy)? != old_content,
+        "the self-upgrade replaced ubi with the downloaded release",
+    );
 
     Ok(())
 }
