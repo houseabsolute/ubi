@@ -120,6 +120,10 @@
 //!   point.
 //! - If your platform is macOS on ARM64 and there are assets for both x86-64 and ARM64, it filters
 //!   out the non-ARM64 assets.
+//! - If some assets are `AppImage` files and some are archive files, it drops the archive files.
+//!   An `AppImage` file holds everything the program needs to run, while an archive is often a
+//!   bundle of the program and its support files, and `ubi` only installs the program from it
+//!   unless you call [`UbiBuilder::extract_all`].
 //!
 //! Finally, if there are still multiple assets left, it sorts them by file name and picks the first
 //! one. The sorting is done to make sure it always picks the same one every time it's run .

@@ -346,7 +346,8 @@ impl<'a> AssetPicker<'a> {
         // (not "arm64") on macOS ARM over something with "x86-64" in the name.
         let filtered = self.maybe_filter_for_macos_arm(matches);
         let filtered = self.maybe_filter_for_64_bit_arch(filtered);
-        let mut filtered = maybe_filter_out_microarch_levels(filtered);
+        let filtered = maybe_filter_out_microarch_levels(filtered);
+        let mut filtered = maybe_prefer_appimages_over_archives(filtered);
 
         if filtered.len() == 1 {
             debug!("only found one candidate asset after filtering");
@@ -599,11 +600,54 @@ fn maybe_filter_out_microarch_levels(matches: Vec<Asset>) -> Vec<Asset> {
     plain
 }
 
+// Some projects ship both an AppImage and an archive for Linux. An AppImage holds everything the
+// program needs to run. The archive is often a bundle of the program and the libraries and data
+// files it needs, and outside of `--extract-all` mode we only install the program from it, which
+// leaves the user with a program that can't run. We can't leave this to the final sort by name,
+// since a `.7z` file, or a name with `x64` or `amd64` where the AppImage's has `x86_64`, sorts
+// before the AppImage. In `--extract-all` mode, AppImages are filtered out before we get here.
+fn maybe_prefer_appimages_over_archives(matches: Vec<Asset>) -> Vec<Asset> {
+    let extensions = matches
+        .iter()
+        .map(|a| Extension::from_path(Path::new(&a.name)).ok().flatten())
+        .collect::<Vec<_>>();
+    if !extensions.iter().flatten().any(Extension::is_archive)
+        || !extensions.contains(&Some(Extension::AppImage))
+    {
+        return matches;
+    }
+
+    let (archives, others): (Vec<_>, Vec<_>) = matches
+        .into_iter()
+        .zip(extensions)
+        .partition(|(_, e)| e.as_ref().is_some_and(Extension::is_archive));
+    debug!(
+        "dropping archive assets in favor of AppImages: {}",
+        archives.iter().map(|(a, _)| a.name.as_str()).join(",")
+    );
+    others.into_iter().map(|(a, _)| a).collect()
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
     use rstest::rstest;
     use url::Url;
+
+    // These are the assets from neovim's v0.11.2 release.
+    const NEOVIM_ASSETS: &[&str] = &[
+        "nvim-linux-arm64.appimage",
+        "nvim-linux-arm64.appimage.zsync",
+        "nvim-linux-arm64.tar.gz",
+        "nvim-linux-x86_64.appimage",
+        "nvim-linux-x86_64.appimage.zsync",
+        "nvim-linux-x86_64.tar.gz",
+        "nvim-macos-arm64.tar.gz",
+        "nvim-macos-x86_64.tar.gz",
+        "nvim-win64.msi",
+        "nvim-win64.zip",
+        "shasum.txt",
+    ];
 
     #[rstest]
     #[case::x86_64_unknown_linux_gnu_only_one_asset(
@@ -612,6 +656,69 @@ mod test {
         None,
         None,
         0
+    )]
+    #[case::x86_64_unknown_linux_gnu_pick_lower_case_appimage_over_tarball(
+        "x86_64-unknown-linux-gnu",
+        NEOVIM_ASSETS,
+        None,
+        None,
+        3
+    )]
+    #[case::aarch64_unknown_linux_gnu_pick_lower_case_appimage_over_tarball(
+        "aarch64-unknown-linux-gnu",
+        NEOVIM_ASSETS,
+        None,
+        None,
+        0
+    )]
+    // ".7z" sorts before ".AppImage", so this only passes if the AppImage is preferred on purpose.
+    #[case::x86_64_unknown_linux_gnu_pick_appimage_over_7z(
+        "x86_64-unknown-linux-gnu",
+        &["tool-linux-x86_64.7z", "tool-linux-x86_64.AppImage"],
+        None,
+        None,
+        1
+    )]
+    #[case::x86_64_unknown_linux_gnu_pick_appimage_over_tarball_that_sorts_first(
+        "x86_64-unknown-linux-gnu",
+        &[
+            "tool-1.2.3-linux-x86_64.tar.gz",
+            "tool-linux-x86_64-1.2.3.AppImage",
+        ],
+        None,
+        None,
+        1
+    )]
+    // These are two of the Linux x86_64 assets from Heroic Games Launcher's v2.22.4 release.
+    // "x64" sorts before "x86_64", so the final sort by name would pick the tarball.
+    #[case::x86_64_unknown_linux_gnu_pick_appimage_over_tarball_with_x64_in_name(
+        "x86_64-unknown-linux-gnu",
+        &[
+            "Heroic-2.22.4-linux-x64.tar.xz",
+            "Heroic-2.22.4-linux-x86_64.AppImage",
+        ],
+        None,
+        None,
+        1
+    )]
+    // Only archives are dropped, so a single compressed file stays and wins the final sort here.
+    #[case::x86_64_unknown_linux_gnu_appimage_only_drops_archives(
+        "x86_64-unknown-linux-gnu",
+        &[
+            "tool-linux-x86_64.gz",
+            "tool-linux-x86_64.tar.gz",
+            "tool-x86_64-linux.AppImage",
+        ],
+        None,
+        None,
+        0
+    )]
+    #[case::x86_64_unknown_linux_gnu_matching_picks_tarball_over_appimage(
+        "x86_64-unknown-linux-gnu",
+        NEOVIM_ASSETS,
+        Some("tar.gz"),
+        None,
+        5
     )]
     #[case::x86_64_unknown_linux_gnu_pick_x86_64_asset(
         "x86_64-unknown-linux-gnu",
@@ -1257,6 +1364,14 @@ mod test {
     #[case::picks_tarball_over_zip_tarball_last(
         "x86_64-unknown-linux-gnu",
         &["project-Linux-x86_64.zip", "project-Linux-x86_64.tar.gz"],
+        None,
+        None,
+        1
+    )]
+    // In this mode, AppImages are filtered out early, so the preference for them never applies.
+    #[case::picks_tarball_over_appimage(
+        "x86_64-unknown-linux-gnu",
+        &["project-Linux-x86_64.AppImage", "project-Linux-x86_64.tar.gz"],
         None,
         None,
         1

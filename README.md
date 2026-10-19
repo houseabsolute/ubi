@@ -258,6 +258,9 @@ it attempts to pick the best one.
   its name, it keeps only the universal assets.
 - If it finds both 64-bit and 32-bit assets and you are on a 64-bit platform, it filters out the
   32-bit assets.
+- If some assets are AppImages and some are archive files, it drops the archive files. An AppImage
+  holds everything the program needs to run, while an archive is often a bundle of the program and
+  its support files, and `ubi` only installs the program from it unless you pass `--extract-all`.
 
 Finally, if there are still multiple assets left, it sorts them by file name and picks the first
 one. The sorting is done to make sure it always picks the same one every time it's run.

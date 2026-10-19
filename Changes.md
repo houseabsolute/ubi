@@ -2,6 +2,22 @@
 
 ## NEXT - TBD
 
+- Fixed some case-sensitive name matching. On Windows, with `--exe Foo` and an archive that held
+  `Foo-cli.exe` before `Foo.exe`, `ubi` installed `Foo-cli.exe`. Matching the `--exe` name to an
+  archive member on Windows now ignores case everywhere. Also, file extensions are now matched
+  without regard to case on every platform, so names like `tool.EXE` and `tool.TAR.GZ` are
+  recognized. When `ubi` keeps the extension of an installed file, it now uses the standard
+  spelling, so `tool.EXE` is installed as `tool.exe` and `tool.appimage` as `tool.AppImage`.
+- When the assets left after filtering for your platform include both an AppImage and an archive,
+  `ubi` now always picks the AppImage. Before, it picked whichever name sorted first. That was
+  usually the AppImage, but not when the archive was a `.7z` file, or when its name had `x64` or
+  `amd64` where the AppImage's had `x86_64`. An archive is often a bundle of the program and the
+  files it needs, and `ubi` only installs the program from it unless you pass `--extract-all`, so
+  the program might not run. Note that since `ubi` now matches extensions without regard to case, it
+  also sees lower case `.appimage` files, like neovim's. For projects like that, `ubi` now installs
+  `bin/tool.AppImage` instead of `bin/tool` from the archive. It leaves an old `bin/tool` in place,
+  so running `tool` still runs the old version. An AppImage needs FUSE to run. To keep getting the
+  archive, pass something like `--matching tar.gz`.
 - Fixed a bug where `--extract-all` on a `.7z` archive on Unix ignored the file modes stored in the
   archive, so executables lost their executable bit. Tarballs and zip files already kept these
   modes.
