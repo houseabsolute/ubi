@@ -2,6 +2,23 @@
 
 ## NEXT - TBD
 
+- Fixed a bug where installing a file from an archive failed if the file had an extension `ubi`
+  didn't know, like `pkg/project.bin`. The error was `pkg/project.bin has unknown extension bin`.
+  Now `ubi` installs the file without that extension. This only applies to tarballs, which record
+  whether a file is executable. In a zip or 7z file, which don't reliably record that, `ubi` skips a
+  partial match with an extension that isn't for a program, like `project.md`, `project.toml`, or
+  `project.1.gz`, since it's most likely a doc or config file. So `project.bin` in a zip file still
+  isn't installed. It also prefers a partial match with no extension over one with an extension like
+  `.bash`, so it doesn't install a shell completion file instead of the program.
+- When `ubi` installs a file from an archive, it now keeps more script extensions on the installed
+  file: `.bash`, `.cjs`, `.cmd`, `.fish`, `.js`, `.ksh`, `.lua`, `.mjs`, `.php`, `.pl`, `.ps1`,
+  `.rb`, `.tcl`, `.vbs`, and `.zsh`. On Windows, it also looks for `.cmd` and `.vbs` files in an
+  archive, as it does for `.bat` and `.exe`. It still doesn't pick release assets with these
+  extensions, since those are often helper scripts like `install.ps1`.
+- On Windows, when an archive has more than one matching file, like `tool.exe` and `tool.bat`, `ubi`
+  now picks the `.exe`. This holds even when the other file has the exact name and the `.exe` only
+  starts with it, like `tool.bat` and `tool-x86_64.exe`. Before, it picked the first exact match in
+  the archive, or the first partial match if there was none.
 - On macOS ARM, when more than one ARM asset matched, `ubi` picked the first one the forge listed.
   It skipped the 64-bit filter and the sort by name that the README describes. Now it runs both, so
   it picks `arm64` over plain `arm` and picks the same asset every time.

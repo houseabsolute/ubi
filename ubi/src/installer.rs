@@ -1,6 +1,6 @@
 use crate::{
     archive::{ArchiveEntry, SevenZipEntriesIterator, TarEntriesIterator, ZipEntriesIterator},
-    extension::Extension,
+    extension::{Extension, ExtensionError},
     ubi::Download,
 };
 use anyhow::{anyhow, Context, Result};
@@ -8,6 +8,7 @@ use binstall_tar::Archive as TarArchive;
 use bzip2::read::BzDecoder;
 use cap_std::{ambient_authority, fs::Dir};
 use flate2::read::GzDecoder;
+use itertools::Itertools;
 use log::{debug, info};
 use std::{
     collections::HashMap,
@@ -88,9 +89,13 @@ impl ExeInstaller {
         exe: String,
         is_windows: bool,
     ) -> Self {
+        // The order of this list sets which file we pick when an archive has more than one match.
+        // We put `.exe` first because a `.bat`, `.cmd`, or `.vbs` file next to it is usually a
+        // launcher for the `.exe`, and the `.exe` is the real program.
         let extensions = if is_windows {
             Extension::iter()
                 .filter(super::extension::Extension::is_windows_only)
+                .sorted_by_key(|e| *e != Extension::Exe)
                 .map(|e| e.extension())
                 .collect()
         } else {
@@ -130,6 +135,21 @@ impl ExeInstaller {
             Some(
                 Extension::AppImage
                 | Extension::Bat
+                | Extension::Bash
+                | Extension::Cjs
+                | Extension::Cmd
+                | Extension::Fish
+                | Extension::Js
+                | Extension::Ksh
+                | Extension::Lua
+                | Extension::Mjs
+                | Extension::Php
+                | Extension::Pl
+                | Extension::Ps1
+                | Extension::Rb
+                | Extension::Tcl
+                | Extension::Vbs
+                | Extension::Zsh
                 | Extension::Exe
                 | Extension::Jar
                 | Extension::Phar
@@ -375,7 +395,8 @@ impl ExeInstaller {
         archive: impl Iterator<Item = Result<Box<dyn ArchiveEntry + 'a>>>,
         archive_type: &'static str,
     ) -> Result<Option<usize>> {
-        let mut possible_matches: Vec<usize> = vec![];
+        let mut exact_matches: Vec<(usize, usize)> = vec![];
+        let mut possible_matches: Vec<(usize, usize)> = vec![];
 
         for (i, entry) in archive.enumerate() {
             let entry = entry
@@ -393,33 +414,84 @@ impl ExeInstaller {
                 if let Some(file_name) = file_name.to_str() {
                     if self.archive_member_is_exact_match(file_name) {
                         debug!("found {archive_type} file entry with exact match: `{file_name}`");
-                        return Ok(Some(i));
+                        exact_matches.push((self.extension_rank(file_name), i));
                     } else if self.archive_member_is_partial_match(file_name) {
                         // On Windows, we assume that the file is executable if it matches the
-                        // expected name, because Windows doesn't have executable bits. We treat
-                        // "None" as true because some archive types don't record whether a file is
-                        // executable.
-                        if self.is_windows
-                            || matches!(
-                                entry.is_executable().with_context(|| {
-                                    format!(
-                                        "failed to check if {archive_type} entry at index {i} is executable"
-                                    )
-                                })?,
-                                None | Some(true)
-                            )
-                        {
+                        // expected name, because Windows doesn't have executable bits.
+                        let rank = if self.is_windows {
+                            Some(self.extension_rank(file_name))
+                        } else {
+                            let is_executable = entry.is_executable().with_context(|| {
+                                format!(
+                                    "failed to check if {archive_type} entry at index {i} is executable"
+                                )
+                            })?;
+                            Self::unix_partial_match_rank(file_name, is_executable)
+                        };
+                        if let Some(rank) = rank {
                             debug!(
                                 "found {archive_type} file entry with partial match: `{file_name}`"
                             );
-                            possible_matches.push(i);
+                            possible_matches.push((rank, i));
                         }
                     }
                 }
             }
         }
 
-        Ok(possible_matches.into_iter().next())
+        // `min_by_key` returns the first of several equal items, so with no extension preference
+        // we keep the archive order.
+        //
+        // On Windows the extension counts for more than an exact name. A `.bat`, `.cmd` or `.vbs`
+        // file is often a launcher for the `.exe`, so `project-x86_64.exe` should beat
+        // `project.cmd`. We put the exact matches first, so an exact name only wins a tie between
+        // files with the same extension. Elsewhere an exact name has no extension to compare, so
+        // it beats any partial match.
+        if self.is_windows {
+            return Ok(exact_matches
+                .into_iter()
+                .chain(possible_matches)
+                .min_by_key(|(rank, _)| *rank)
+                .map(|(_, i)| i));
+        }
+        Ok(exact_matches
+            .into_iter()
+            .min_by_key(|(rank, _)| *rank)
+            .or_else(|| possible_matches.into_iter().min_by_key(|(rank, _)| *rank))
+            .map(|(_, i)| i))
+    }
+
+    // Zip and 7z files don't reliably record whether a member is executable, so we have to guess
+    // from the name. Docs, man pages, configs and shell completions often start with the project
+    // name too, like `project.md`, `project.1`, `project.toml` or `project.bash`, and they can come
+    // before the program in the archive. A name with no extension, or one that's only a version or
+    // platform, is most likely the program, so it wins. An extension we keep on install, like
+    // `.bash`, might be a script we should install, so we keep it as a fallback. Anything else,
+    // like `.md` or a compressed `.1.gz`, is most likely not a program, so we skip it. A lower rank
+    // is a better match, and `None` means skip.
+    fn unix_partial_match_rank(file_name: &str, is_executable: Option<bool>) -> Option<usize> {
+        match is_executable {
+            Some(true) => Some(0),
+            Some(false) => None,
+            None => match Extension::from_path(Path::new(file_name)) {
+                Ok(None) => Some(0),
+                Ok(Some(ext)) if ext.should_preserve_extension_on_install() => Some(1),
+                _ => {
+                    debug!("skipping `{file_name}`, since its extension says it's not a program");
+                    None
+                }
+            },
+        }
+    }
+
+    // A lower rank is a better match. See `new` for why the extensions are in the order they are.
+    fn extension_rank(&self, file_name: &str) -> usize {
+        let file_name = file_name.to_lowercase();
+        self.extensions
+            .iter()
+            .position(|ext| file_name.ends_with(ext))
+            // With no extensions to prefer, every match ranks the same, so we keep archive order.
+            .unwrap_or(0)
     }
 
     fn archive_member_is_exact_match(&self, file_name: &str) -> bool {
@@ -580,7 +652,17 @@ impl ExeInstaller {
             return Ok(install_path);
         }
 
-        if let Some(ext) = Extension::from_path(path.as_ref())? {
+        // We only look at the extension to see if it's one we keep on the installed file. One we
+        // don't know isn't one we keep, so we install the file without it instead of failing.
+        let ext = match Extension::from_path(path.as_ref()) {
+            Ok(ext) => ext,
+            Err(e) if e.downcast_ref::<ExtensionError>().is_some() => {
+                debug!("{e}, so we will not keep it on install");
+                None
+            }
+            Err(e) => return Err(e),
+        };
+        if let Some(ext) = ext {
             if ext.should_preserve_extension_on_install() {
                 debug!("preserving the {} extension on install", ext.extension());
                 install_path.set_extension(ext.extension_without_dot());
@@ -1951,6 +2033,315 @@ mod tests {
         assert!(!install_root.exists());
 
         Ok(())
+    }
+
+    // A script needs its extension to run on Windows, and on other platforms the extension tells
+    // the user what kind of file it is, so we keep it.
+    #[rstest]
+    #[case::bash("project.bash", false, "project.bash")]
+    #[case::cjs("project.cjs", false, "project.cjs")]
+    #[case::fish("project.fish", false, "project.fish")]
+    #[case::js("project.js", false, "project.js")]
+    #[case::ksh("project.ksh", false, "project.ksh")]
+    #[case::lua("project.lua", false, "project.lua")]
+    #[case::mjs("project.mjs", false, "project.mjs")]
+    #[case::php("project.php", false, "project.php")]
+    #[case::pl("project.pl", false, "project.pl")]
+    #[case::ps1("project.ps1", false, "project.ps1")]
+    #[case::rb("project.rb", false, "project.rb")]
+    #[case::tcl("project.tcl", false, "project.tcl")]
+    #[case::zsh("project.zsh", false, "project.zsh")]
+    #[case::cmd_on_windows("project.cmd", true, "project.cmd")]
+    #[case::vbs_on_windows("project.vbs", true, "project.vbs")]
+    #[case::ps1_on_windows("project.ps1", true, "project.ps1")]
+    #[case::unknown("project.bin", false, "project")]
+    #[case::unknown_on_windows("project.bin", true, "project.exe")]
+    fn exe_installer_install_path_extension(
+        #[case] member: &str,
+        #[case] is_windows: bool,
+        #[case] expect: &str,
+    ) -> Result<()> {
+        let td = tempdir()?;
+        let installer = ExeInstaller::new(
+            td.path().join("project"),
+            false,
+            false,
+            "project".to_string(),
+            is_windows,
+        );
+        assert_eq!(
+            installer.maybe_munged_install_path(member)?,
+            td.path().join(expect),
+        );
+
+        Ok(())
+    }
+
+    #[cfg(target_family = "unix")]
+    #[rstest]
+    #[case::exact_exe_first(&["pkg/project.exe", "pkg/project.cmd"], "project.exe")]
+    #[case::exact_exe_last(&["pkg/project.cmd", "pkg/project.vbs", "pkg/project.exe"], "project.exe")]
+    #[case::partial_exe_last(&["pkg/project-v1.bat", "pkg/project-v1.exe"], "project.exe")]
+    #[case::bat_over_cmd_and_vbs(&["pkg/project.vbs", "pkg/project.cmd", "pkg/project.bat"], "project.bat")]
+    #[case::cmd_over_vbs(&["pkg/project.vbs", "pkg/project.cmd"], "project.cmd")]
+    #[case::only_cmd(&["pkg/project.md", "pkg/project.cmd"], "project.cmd")]
+    #[case::only_vbs(&["pkg/project.md", "pkg/project.vbs"], "project.vbs")]
+    #[case::partial_cmd(&["pkg/project-v1.md", "pkg/project-v1.cmd"], "project.cmd")]
+    #[case::partial_vbs(&["pkg/project-v1.md", "pkg/project-v1.vbs"], "project.vbs")]
+    #[case::partial_exe_over_exact_cmd(&["pkg/project.cmd", "pkg/project-x86_64.exe"], "project.exe")]
+    #[case::partial_exe_over_exact_bat(&["pkg/project.bat", "pkg/project-v1.exe"], "project.exe")]
+    #[case::partial_bat_over_exact_vbs(&["pkg/project.vbs", "pkg/project-v1.bat"], "project.bat")]
+    fn exe_installer_prefers_extensions_in_order_on_windows(
+        #[case] members: &[&str],
+        #[case] expect: &str,
+    ) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join("project.tar.gz");
+        write_tarball(&archive_path, members, &[])?;
+
+        let install_path = td.path().join("bin").join("project");
+        let installer = ExeInstaller::new(
+            install_path.clone(),
+            false,
+            false,
+            "project".to_string(),
+            true,
+        );
+        installer.install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path,
+        })?;
+        assert!(td.path().join("bin").join(expect).is_file());
+        assert_eq!(fs::read_dir(td.path().join("bin"))?.count(), 1);
+
+        Ok(())
+    }
+
+    // An exact name still breaks a tie between files with the same extension. The two files have
+    // different contents so we can tell which one was installed.
+    #[rstest]
+    #[case::exact_last(&["pkg/project-v1.exe", "pkg/project.exe"])]
+    #[case::exact_first(&["pkg/project.exe", "pkg/project-v1.exe"])]
+    fn exe_installer_prefers_an_exact_name_with_the_same_extension_on_windows(
+        #[case] members: &[&str],
+    ) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join("project.tar.gz");
+        let mut builder = binstall_tar::Builder::new(flate2::write::GzEncoder::new(
+            File::create(&archive_path)?,
+            flate2::Compression::default(),
+        ));
+        for name in members {
+            let mut header = binstall_tar::Header::new_gnu();
+            header.set_size(name.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder.append_data(&mut header, name, name.as_bytes())?;
+        }
+        builder.into_inner()?.finish()?;
+
+        let install_path = td.path().join("bin").join("project");
+        let installer = ExeInstaller::new(
+            install_path.clone(),
+            false,
+            false,
+            "project".to_string(),
+            true,
+        );
+        installer.install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path,
+        })?;
+        assert_eq!(
+            fs::read_to_string(td.path().join("bin").join("project.exe"))?,
+            "pkg/project.exe",
+        );
+
+        Ok(())
+    }
+
+    // We only look at a member's extension to decide whether to keep it on the installed file. An
+    // extension we don't know, like `.bin`, isn't one we keep, so it must not stop the install.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn exe_installer_installs_a_member_with_an_unknown_extension() -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join("project.tar.gz");
+        write_tarball(&archive_path, &["pkg/project.bin"], &[])?;
+
+        let install_path = td.path().join("bin").join("project");
+        let installer = ExeInstaller::new(
+            install_path.clone(),
+            false,
+            false,
+            "project".to_string(),
+            false,
+        );
+        installer.install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path,
+        })?;
+        assert!(install_path.is_file());
+
+        Ok(())
+    }
+
+    // Zip and 7z files don't reliably record whether a member is executable, so on Unix every
+    // member whose name starts with the project name is a partial match. Docs, man pages, configs
+    // and shell completions often have names like that, and they can come before the real program
+    // in the archive.
+    #[cfg(target_family = "unix")]
+    #[rstest]
+    #[case::config_file(&["project.toml", "project-linux-amd64"], "project")]
+    #[case::shell_completions(
+        &[
+            "completions/project.bash",
+            "completions/project.fish",
+            "project_linux_amd64",
+        ],
+        "project"
+    )]
+    #[case::man_page(&["project.1", "project_linux"], "project")]
+    #[case::markdown(&["doc/project.md", "project-x86_64-unknown-linux-gnu"], "project")]
+    #[case::versioned_name(&["project.toml", "project_1.2.3_linux_amd64"], "project")]
+    #[case::compressed_man_page(&["man/project.1.gz", "project-linux"], "project")]
+    #[case::script_when_there_is_nothing_better(&["project.toml", "project.sh"], "project.sh")]
+    fn exe_installer_skips_non_programs_in_a_zip(
+        #[case] members: &[&str],
+        #[case] installed_as: &str,
+    ) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let bin = td.path().join("bin");
+        install_exe_from_zip(td.path(), &bin.join("project"), members)?;
+
+        let program = members.last().unwrap();
+        assert_eq!(
+            fs::read_to_string(bin.join(installed_as))?,
+            *program,
+            "installed {program} from the zip as {installed_as}",
+        );
+
+        Ok(())
+    }
+
+    // This pins down how names that are common in release archives are ranked when we can't tell
+    // whether a member is executable.
+    #[rstest]
+    #[case::no_extension("project-linux-amd64", Some(0))]
+    #[case::version("project-1.2.3", Some(0))]
+    #[case::version_and_platform("project_1.2.3_linux_amd64", Some(0))]
+    #[case::platform("project.x86_64", Some(0))]
+    #[case::script("project.sh", Some(1))]
+    #[case::completion("project.bash", Some(1))]
+    #[case::exe("project.exe", Some(1))]
+    #[case::markdown("project.md", None)]
+    #[case::config("project.toml", None)]
+    #[case::man_page("project.1", None)]
+    #[case::compressed("project.1.gz", None)]
+    #[case::archive("project.tar.gz", None)]
+    #[case::pre_release("project-1.2.3-beta.1", None)]
+    fn unix_partial_match_rank_for_unknown_exec_bit(
+        #[case] file_name: &str,
+        #[case] expect: Option<usize>,
+    ) {
+        assert_eq!(
+            ExeInstaller::unix_partial_match_rank(file_name, None),
+            expect,
+            "rank for {file_name}",
+        );
+    }
+
+    // When the only partial matches have extensions we don't know, it's better to fail than to
+    // install a doc file as the program.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn exe_installer_does_not_install_a_non_program_from_a_zip() -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let install_path = td.path().join("bin").join("project");
+        let err = install_exe_from_zip(td.path(), &install_path, &["doc/project.md", "project.1"])
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("could not find any files matching [project*]"),
+            "unexpected error: {err:#}",
+        );
+        assert!(!install_path.exists());
+
+        Ok(())
+    }
+
+    // A tarball does record whether a member is executable, so a partial match that isn't
+    // executable is skipped, whatever its name.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn exe_installer_skips_a_partial_match_that_is_not_executable() -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join("project.tar.gz");
+        let mut builder = binstall_tar::Builder::new(flate2::write::GzEncoder::new(
+            File::create(&archive_path)?,
+            flate2::Compression::default(),
+        ));
+        for (name, mode) in [("project-docs", 0o644), ("project-linux", 0o755)] {
+            let mut header = binstall_tar::Header::new_gnu();
+            header.set_size(name.len() as u64);
+            header.set_mode(mode);
+            header.set_cksum();
+            builder.append_data(&mut header, name, name.as_bytes())?;
+        }
+        builder.into_inner()?.finish()?;
+
+        let install_path = td.path().join("bin").join("project");
+        let installer = ExeInstaller::new(
+            install_path.clone(),
+            false,
+            false,
+            "project".to_string(),
+            false,
+        );
+        installer.install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path,
+        })?;
+        assert_eq!(fs::read_to_string(&install_path)?, "project-linux");
+
+        Ok(())
+    }
+
+    // Each member's contents are its name, so a test can tell which one was installed.
+    #[cfg(target_family = "unix")]
+    fn install_exe_from_zip(dir: &Path, install_path: &Path, members: &[&str]) -> Result<()> {
+        let archive_path = dir.join("project.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&archive_path)?);
+        let options = zip::write::SimpleFileOptions::default();
+        for name in members {
+            zip.start_file(*name, options)?;
+            zip.write_all(name.as_bytes())?;
+        }
+        zip.finish()?;
+
+        let installer = ExeInstaller::new(
+            install_path.to_path_buf(),
+            false,
+            false,
+            "project".to_string(),
+            false,
+        );
+        installer.install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path,
+        })
     }
 
     // Installing over an earlier install has to replace the old links, not write through them.
