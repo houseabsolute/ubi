@@ -5,9 +5,7 @@ use crate::{
 };
 use anyhow::{anyhow, Context, Result};
 use binstall_tar::Archive as TarArchive;
-use bzip2::read::BzDecoder;
 use cap_std::{ambient_authority, fs::Dir};
-use flate2::read::GzDecoder;
 use itertools::Itertools;
 use log::{debug, info};
 use std::{
@@ -15,7 +13,7 @@ use std::{
     ffi::OsString,
     fmt::Debug,
     fs::{self, create_dir_all, File},
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Component, Path, PathBuf},
 };
 use strum::IntoEnumIterator;
@@ -536,19 +534,17 @@ impl ExeInstaller {
 
     fn unbzip(&self, downloaded_file: &Path) -> Result<PathBuf> {
         debug!("uncompressing executable from bzip file");
-        let reader = BzDecoder::new(open_file(downloaded_file)?);
-        self.write_to_install_path(reader)
+        self.write_to_install_path(bzip2_reader(open_file(downloaded_file)?))
     }
 
     fn ungzip(&self, downloaded_file: &Path) -> Result<PathBuf> {
         debug!("uncompressing executable from gzip file");
-        let reader = GzDecoder::new(open_file(downloaded_file)?);
-        self.write_to_install_path(reader)
+        self.write_to_install_path(gzip_reader(open_file(downloaded_file)?))
     }
 
     fn unxz(&self, downloaded_file: &Path) -> Result<PathBuf> {
         debug!("uncompressing executable from xz file");
-        let reader = XzDecoder::new(open_file(downloaded_file)?);
+        let reader = XzDecoder::new_multi_decoder(open_file(downloaded_file)?);
         self.write_to_install_path(reader)
     }
 
@@ -1376,15 +1372,19 @@ impl Installer for ArchiveInstaller {
 fn tar_reader_for(downloaded_file: &Path) -> Result<TarArchive<Box<dyn Read>>> {
     let file = open_file(downloaded_file)?;
 
+    // Tools like `pbzip2` and `pigz` write a file as several compressed streams, so we use readers
+    // that read all of them. The xz multi decoder and the zstd decoder already do this.
     let ext = downloaded_file.extension();
     match ext {
         Some(ext) => match ext.to_str() {
             Some("tar") => Ok(TarArchive::new(Box::new(file))),
             Some("bz" | "tbz" | "bz2" | "tbz2") => {
-                Ok(TarArchive::new(Box::new(BzDecoder::new(file))))
+                Ok(TarArchive::new(Box::new(bzip2_reader(file))))
             }
-            Some("gz" | "tgz") => Ok(TarArchive::new(Box::new(GzDecoder::new(file)))),
-            Some("xz" | "txz") => Ok(TarArchive::new(Box::new(XzDecoder::new(file)))),
+            Some("gz" | "tgz") => Ok(TarArchive::new(Box::new(gzip_reader(file)))),
+            Some("xz" | "txz") => Ok(TarArchive::new(Box::new(XzDecoder::new_multi_decoder(
+                file,
+            )))),
             Some("zst" | "tzst") => Ok(TarArchive::new(Box::new(ZstdDecoder::new(file)?))),
             Some(e) => Err(anyhow!(
                 "don't know how to uncompress a tarball with extension = {e}",
@@ -1395,6 +1395,183 @@ fn tar_reader_for(downloaded_file: &Path) -> Result<TarArchive<Box<dyn Read>>> {
             )),
         },
         None => Ok(TarArchive::new(Box::new(file))),
+    }
+}
+
+fn gzip_reader(
+    file: File,
+) -> MultiStreamReader<flate2::bufread::GzDecoder<PeekReader<BufReader<File>>>> {
+    MultiStreamReader::new(BufReader::new(file))
+}
+
+fn bzip2_reader(
+    file: File,
+) -> MultiStreamReader<bzip2::bufread::BzDecoder<PeekReader<BufReader<File>>>> {
+    MultiStreamReader::new(BufReader::new(file))
+}
+
+// Tools like `pigz` and `pbzip2` write a file as several compressed streams, one after the other,
+// so we read all of them. But a file can also end with something that isn't a stream, like zero
+// bytes of padding. `gunzip` and `bunzip2` ignore that, and so did the single-stream decoders we
+// used before. The multi-stream decoders in `flate2` and `bzip2` try to read it as another stream
+// and fail. So we decode one stream at a time, and after each one we only go on if what follows
+// starts with the format's magic number.
+struct MultiStreamReader<D> {
+    decoder: Option<D>,
+}
+
+trait StreamDecoder: Read {
+    type Inner: BufRead;
+    // The bytes that every stream starts with.
+    const MAGIC: &'static [u8];
+
+    fn new(reader: PeekReader<Self::Inner>) -> Self;
+    fn get_mut(&mut self) -> &mut PeekReader<Self::Inner>;
+    fn into_inner(self) -> PeekReader<Self::Inner>;
+}
+
+impl<R: BufRead> StreamDecoder for flate2::bufread::GzDecoder<PeekReader<R>> {
+    type Inner = R;
+    const MAGIC: &'static [u8] = &[0x1f, 0x8b];
+
+    fn new(reader: PeekReader<R>) -> Self {
+        Self::new(reader)
+    }
+
+    fn get_mut(&mut self) -> &mut PeekReader<R> {
+        self.get_mut()
+    }
+
+    fn into_inner(self) -> PeekReader<R> {
+        self.into_inner()
+    }
+}
+
+impl<R: BufRead> StreamDecoder for bzip2::bufread::BzDecoder<PeekReader<R>> {
+    type Inner = R;
+    const MAGIC: &'static [u8] = b"BZh";
+
+    fn new(reader: PeekReader<R>) -> Self {
+        Self::new(reader)
+    }
+
+    fn get_mut(&mut self) -> &mut PeekReader<R> {
+        self.get_mut()
+    }
+
+    fn into_inner(self) -> PeekReader<R> {
+        self.into_inner()
+    }
+}
+
+impl<D: StreamDecoder> MultiStreamReader<D> {
+    fn new(reader: D::Inner) -> Self {
+        Self {
+            decoder: Some(D::new(PeekReader::new(reader))),
+        }
+    }
+}
+
+impl<D: StreamDecoder> Read for MultiStreamReader<D> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // An empty read returns 0, which would look like the end of a stream.
+        if buf.is_empty() {
+            return Ok(0);
+        }
+
+        loop {
+            let Some(decoder) = self.decoder.as_mut() else {
+                return Ok(0);
+            };
+            let n = decoder.read(buf)?;
+            if n > 0 {
+                return Ok(n);
+            }
+
+            // The stream ended, so see if another one follows it. We peek through the decoder so
+            // that if this fails, a retry still gets every byte, in order.
+            let next = decoder.get_mut().peek(D::MAGIC.len())?;
+            if next != D::MAGIC {
+                if !next.is_empty() {
+                    debug!("ignoring the data after the last compressed stream");
+                }
+                self.decoder = None;
+                return Ok(0);
+            }
+            self.decoder = self.decoder.take().map(|d| D::new(d.into_inner()));
+        }
+    }
+}
+
+// A `BufRead` only shows us what it has in its buffer, and that can be less than a whole magic
+// number, for example when the next stream starts on the last byte of the buffer. To see more we
+// have to take bytes out of the reader, so we keep those here and hand them out again before
+// anything else.
+struct PeekReader<R> {
+    inner: R,
+    // The bytes that `peek` took out of `inner`. The ones before `peeked_pos` were read again
+    // already.
+    peeked: Vec<u8>,
+    peeked_pos: usize,
+}
+
+impl<R: BufRead> PeekReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            peeked: vec![],
+            peeked_pos: 0,
+        }
+    }
+
+    // Returns the next `want` bytes without reading past them. There are fewer only when the data
+    // ends first.
+    fn peek(&mut self, want: usize) -> io::Result<&[u8]> {
+        self.peeked.drain(..self.peeked_pos);
+        self.peeked_pos = 0;
+
+        if self.peeked.is_empty() && self.inner.fill_buf()?.len() >= want {
+            return Ok(&self.inner.fill_buf()?[..want]);
+        }
+
+        while self.peeked.len() < want {
+            let buf = self.inner.fill_buf()?;
+            if buf.is_empty() {
+                break;
+            }
+            let take = buf.len().min(want - self.peeked.len());
+            self.peeked.extend_from_slice(&buf[..take]);
+            self.inner.consume(take);
+        }
+
+        Ok(&self.peeked[..self.peeked.len().min(want)])
+    }
+}
+
+impl<R: BufRead> Read for PeekReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let available = self.fill_buf()?;
+        let len = available.len().min(buf.len());
+        buf[..len].copy_from_slice(&available[..len]);
+        self.consume(len);
+        Ok(len)
+    }
+}
+
+impl<R: BufRead> BufRead for PeekReader<R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if self.peeked_pos < self.peeked.len() {
+            return Ok(&self.peeked[self.peeked_pos..]);
+        }
+        self.inner.fill_buf()
+    }
+
+    fn consume(&mut self, amount: usize) {
+        if self.peeked_pos < self.peeked.len() {
+            self.peeked_pos += amount;
+        } else {
+            self.inner.consume(amount);
+        }
     }
 }
 
@@ -2162,6 +2339,466 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    // A compressed file can hold several streams one after the other, and the file is all of them
+    // put together. Reading only the first stream would install a cut off file.
+    #[rstest]
+    #[case::gz("project.gz")]
+    #[case::bz2("project.bz2")]
+    #[case::xz("project.xz")]
+    #[case::zst("project.zst")]
+    fn exe_installer_reads_every_stream_in_a_compressed_file(#[case] name: &str) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let compressed_path = td.path().join(name);
+        let mut compressed = vec![];
+        for part in [&b"abc"[..], &b"defgh"[..]] {
+            compressed.extend(compress(name, part)?);
+        }
+        fs::write(&compressed_path, compressed)?;
+
+        let install_path = td.path().join("bin").join("project");
+        let installer = ExeInstaller::new(
+            install_path.clone(),
+            false,
+            false,
+            "project".to_string(),
+            false,
+        );
+        installer.install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path: compressed_path,
+        })?;
+        assert_eq!(fs::read(&install_path)?, b"abcdefgh");
+
+        Ok(())
+    }
+
+    // A compressed file can end with zero bytes of padding or other data after the last stream,
+    // which `gunzip` and `bunzip2` ignore. We must not try to read that as another stream.
+    #[rstest]
+    #[case::gz_one_stream("project.gz", 1, vec![0; 7])]
+    #[case::gz_two_streams("project.gz", 2, vec![0; 512])]
+    #[case::bz2_one_stream("project.bz2", 1, vec![0; 7])]
+    #[case::bz2_two_streams("project.bz2", 2, vec![0; 512])]
+    // The padding is bigger than the read buffer here.
+    #[case::gz_lots_of_padding("project.gz", 2, vec![0; 100_000])]
+    #[case::gz_garbage("project.gz", 2, b"garbage".to_vec())]
+    #[case::bz2_garbage("project.bz2", 2, b"garbage".to_vec())]
+    // This data starts like a stream does, but only for the first byte.
+    #[case::gz_garbage_with_first_magic_byte("project.gz", 1, b"\x1fgarbage".to_vec())]
+    #[case::bz2_garbage_with_first_magic_byte("project.bz2", 1, b"Bgarbage".to_vec())]
+    // The file ends partway through what could be a magic number.
+    #[case::gz_ends_in_part_of_the_magic("project.gz", 1, b"\x1f".to_vec())]
+    #[case::bz2_ends_in_one_byte_of_the_magic("project.bz2", 1, b"B".to_vec())]
+    #[case::bz2_ends_in_two_bytes_of_the_magic("project.bz2", 1, b"BZ".to_vec())]
+    fn exe_installer_ignores_data_after_the_last_stream(
+        #[case] name: &str,
+        #[case] streams: usize,
+        #[case] trailer: Vec<u8>,
+    ) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let compressed_path = td.path().join(name);
+        let mut compressed = vec![];
+        let parts = [&b"abc"[..], &b"defgh"[..]];
+        for part in &parts[..streams] {
+            compressed.extend(compress(name, part)?);
+        }
+        compressed.extend(trailer);
+        fs::write(&compressed_path, compressed)?;
+
+        let install_path = td.path().join("bin").join("project");
+        let installer = ExeInstaller::new(
+            install_path.clone(),
+            false,
+            false,
+            "project".to_string(),
+            false,
+        );
+        installer.install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path: compressed_path,
+        })?;
+        assert_eq!(fs::read(&install_path)?, parts[..streams].concat());
+
+        Ok(())
+    }
+
+    // A stream after the padding is not something `gunzip` would read either, so we stop at the
+    // padding and don't read it.
+    #[rstest]
+    #[case::gz("project.gz")]
+    #[case::bz2("project.bz2")]
+    fn exe_installer_stops_at_zero_padding(#[case] name: &str) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let compressed_path = td.path().join(name);
+        let mut compressed = compress(name, b"abc")?;
+        compressed.extend([0; 4]);
+        compressed.extend(compress(name, b"def")?);
+        fs::write(&compressed_path, compressed)?;
+
+        let install_path = td.path().join("bin").join("project");
+        let installer = ExeInstaller::new(
+            install_path.clone(),
+            false,
+            false,
+            "project".to_string(),
+            false,
+        );
+        installer.install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path: compressed_path,
+        })?;
+        assert_eq!(fs::read(&install_path)?, b"abc");
+
+        Ok(())
+    }
+
+    // Tools like `pbzip2` and `pigz` write a compressed tarball as several streams. Here the first
+    // stream ends after the first entry, so the executable is only in the second stream.
+    #[rstest]
+    #[case::tar_gz("project.tar.gz")]
+    #[case::tar_bz2("project.tar.bz2")]
+    #[case::tar_xz("project.tar.xz")]
+    #[case::tar_zst("project.tar.zst")]
+    fn exe_installer_reads_every_stream_in_a_compressed_tarball(#[case] name: &str) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let mut builder = binstall_tar::Builder::new(vec![]);
+        for (path, data) in [("pkg/README", &b"readme"[..]), ("pkg/project", &b"abc"[..])] {
+            let mut header = binstall_tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder.append_data(&mut header, path, data)?;
+        }
+        let tar = builder.into_inner()?;
+        // Each entry is a 512 byte header plus its data padded to 512 bytes.
+        let (first, rest) = tar.split_at(1024);
+
+        let td = tempdir()?;
+        let tarball_path = td.path().join(name);
+        let mut compressed = compress(name, first)?;
+        compressed.extend(compress(name, rest)?);
+        fs::write(&tarball_path, compressed)?;
+
+        let install_path = td.path().join("bin").join("project");
+        let installer = ExeInstaller::new(
+            install_path.clone(),
+            false,
+            false,
+            "project".to_string(),
+            false,
+        );
+        installer.install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path: tarball_path,
+        })?;
+        assert_eq!(fs::read(&install_path)?, b"abc");
+
+        Ok(())
+    }
+
+    // A compressed tarball can end with zero bytes of padding too. The tar reader stops at the
+    // blocks that mark the end of a tarball, so it only reads the padding when those blocks are
+    // missing, which we do here.
+    #[rstest]
+    #[case::tar_gz("project.tar.gz")]
+    #[case::tar_bz2("project.tar.bz2")]
+    fn archive_installer_ignores_zero_padding_after_the_last_stream(
+        #[case] name: &str,
+    ) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let mut builder = binstall_tar::Builder::new(vec![]);
+        let mut header = binstall_tar::Header::new_gnu();
+        header.set_size(3);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, "README", &b"abc"[..])?;
+        let tar = builder.into_inner()?;
+        // The entry is a 512 byte header plus its data padded to 512 bytes.
+        let tar = &tar[..1024];
+
+        let td = tempdir()?;
+        let tarball_path = td.path().join(name);
+        let mut compressed = compress(name, tar)?;
+        compressed.extend([0; 512]);
+        fs::write(&tarball_path, compressed)?;
+
+        let install_root = td.path().join("installed");
+        ArchiveInstaller::new("project".to_string(), install_root.clone()).install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path: tarball_path,
+        })?;
+        assert_eq!(fs::read(install_root.join("README"))?, b"abc");
+
+        Ok(())
+    }
+
+    // When the next stream starts on the last byte of the reader's buffer, the buffer only has
+    // part of its magic number, and we must still read the stream.
+    #[test]
+    fn multi_stream_reader_reads_a_stream_that_starts_at_the_end_of_the_buffer() -> Result<()> {
+        let mut compressed = compress("project.gz", b"abc")?;
+        let buffer_size = compressed.len() + 1;
+        compressed.extend(compress("project.gz", b"def")?);
+
+        let mut reader = MultiStreamReader::<flate2::bufread::GzDecoder<_>>::new(
+            BufReader::with_capacity(buffer_size, &compressed[..]),
+        );
+        let mut out = vec![];
+        reader.read_to_end(&mut out)?;
+        assert_eq!(out, b"abcdef");
+
+        Ok(())
+    }
+
+    // The same, but what starts on the last byte of the buffer only looks like a magic number for
+    // that one byte, so it isn't a stream and we ignore it.
+    #[test]
+    fn multi_stream_reader_ignores_garbage_that_starts_at_the_end_of_the_buffer() -> Result<()> {
+        let mut compressed = compress("project.gz", b"abc")?;
+        let buffer_size = compressed.len() + 1;
+        compressed.extend(b"\x1fgarbage");
+
+        let mut reader = MultiStreamReader::<flate2::bufread::GzDecoder<_>>::new(
+            BufReader::with_capacity(buffer_size, &compressed[..]),
+        );
+        let mut out = vec![];
+        reader.read_to_end(&mut out)?;
+        assert_eq!(out, b"abc");
+
+        Ok(())
+    }
+
+    #[test]
+    fn peek_reader_gives_back_what_it_peeked() -> Result<()> {
+        // The buffer holds two bytes, so peeking at three has to take bytes out of the reader.
+        let mut reader = PeekReader::new(BufReader::with_capacity(2, &b"abcdefg"[..]));
+        assert_eq!(reader.peek(3)?, b"abc");
+        assert_eq!(reader.peek(3)?, b"abc");
+
+        let mut one = [0; 1];
+        reader.read_exact(&mut one)?;
+        assert_eq!(&one, b"a");
+        assert_eq!(reader.peek(3)?, b"bcd");
+
+        let mut rest = vec![];
+        reader.read_to_end(&mut rest)?;
+        assert_eq!(rest, b"bcdefg");
+        assert_eq!(reader.peek(3)?, b"");
+
+        Ok(())
+    }
+
+    // Here the reader's buffer is big enough, so a peek can look at it and take nothing out. But
+    // it must not do that while bytes from an earlier peek are still waiting to be read.
+    #[test]
+    fn peek_reader_keeps_the_order_when_only_some_peeks_take_bytes() -> Result<()> {
+        let mut reader = PeekReader::new(BufReader::with_capacity(4, &b"abcdefgh"[..]));
+        assert_eq!(reader.peek(2)?, b"ab");
+
+        let mut three = [0; 3];
+        reader.read_exact(&mut three)?;
+        assert_eq!(&three, b"abc");
+        // One byte is left in the buffer, so this peek has to take bytes out.
+        assert_eq!(reader.peek(3)?, b"def");
+
+        let mut one = [0; 1];
+        reader.read_exact(&mut one)?;
+        assert_eq!(&one, b"d");
+        assert_eq!(reader.peek(2)?, b"ef");
+
+        let mut rest = vec![];
+        reader.read_to_end(&mut rest)?;
+        assert_eq!(rest, b"efgh");
+
+        Ok(())
+    }
+
+    #[test]
+    fn peek_reader_returns_fewer_bytes_at_the_end_of_the_data() -> Result<()> {
+        let mut reader = PeekReader::new(BufReader::with_capacity(1, &b"ab"[..]));
+        assert_eq!(reader.peek(3)?, b"ab");
+
+        let mut rest = vec![];
+        reader.read_to_end(&mut rest)?;
+        assert_eq!(rest, b"ab");
+
+        Ok(())
+    }
+
+    // The bzip2 magic number is three bytes, so the buffer can end after one or two of them.
+    #[rstest]
+    #[case::next_stream_with_one_byte_in_the_buffer(1, None, b"abcdef")]
+    #[case::next_stream_with_two_bytes_in_the_buffer(2, None, b"abcdef")]
+    #[case::garbage_with_one_byte_in_the_buffer(1, Some(&b"Bgarbage"[..]), b"abc")]
+    #[case::garbage_with_two_bytes_in_the_buffer(2, Some(&b"BZgarbage"[..]), b"abc")]
+    fn multi_stream_reader_checks_a_bzip2_magic_number_split_by_the_buffer(
+        #[case] magic_bytes_in_buffer: usize,
+        #[case] garbage: Option<&[u8]>,
+        #[case] expect: &[u8],
+    ) -> Result<()> {
+        let mut compressed = compress("project.bz2", b"abc")?;
+        let buffer_size = compressed.len() + magic_bytes_in_buffer;
+        match garbage {
+            Some(garbage) => compressed.extend(garbage),
+            None => compressed.extend(compress("project.bz2", b"def")?),
+        }
+
+        let mut reader = MultiStreamReader::<bzip2::bufread::BzDecoder<_>>::new(
+            BufReader::with_capacity(buffer_size, &compressed[..]),
+        );
+        let mut out = vec![];
+        reader.read_to_end(&mut out)?;
+        assert_eq!(out, expect);
+
+        Ok(())
+    }
+
+    // A peek that fails partway has already taken bytes out of the reader. A retry must still see
+    // them, and so must whatever reads after it.
+    #[test]
+    fn peek_reader_loses_nothing_when_a_peek_fails_and_is_retried() -> Result<()> {
+        // With a one-byte buffer, the peek takes `a` and `b` and then hits the error.
+        let mut reader = PeekReader::new(BufReader::with_capacity(
+            1,
+            FailsOnceReader::new(b"abcdef", 2),
+        ));
+        assert!(reader.peek(3).is_err());
+        assert_eq!(reader.peek(3)?, b"abc");
+
+        // Reading one byte at a time checks that we keep our place in the bytes we peeked at.
+        let mut one = [0; 1];
+        reader.read_exact(&mut one)?;
+        assert_eq!(&one, b"a");
+        reader.read_exact(&mut one)?;
+        assert_eq!(&one, b"b");
+
+        let mut rest = vec![];
+        reader.read_to_end(&mut rest)?;
+        assert_eq!(rest, b"cdef");
+
+        Ok(())
+    }
+
+    // The same for the whole reader. The read fails in the middle of the second stream's magic
+    // number, and when we read again we still get that stream.
+    #[rstest]
+    #[case::gz("project.gz", 1)]
+    #[case::bz2_after_one_byte("project.bz2", 1)]
+    #[case::bz2_after_two_bytes("project.bz2", 2)]
+    fn multi_stream_reader_reads_the_next_stream_after_a_failed_peek(
+        #[case] name: &str,
+        #[case] magic_bytes_before_error: usize,
+    ) -> Result<()> {
+        let mut compressed = compress(name, b"abc")?;
+        let fail_at = compressed.len() + magic_bytes_before_error;
+        compressed.extend(compress(name, b"def")?);
+        let source = BufReader::with_capacity(1, FailsOnceReader::new(&compressed, fail_at));
+
+        let mut out = vec![];
+        if matches!(Extension::from_path(Path::new(name))?, Some(Extension::Gz)) {
+            let mut reader = MultiStreamReader::<flate2::bufread::GzDecoder<_>>::new(source);
+            assert!(reader.read_to_end(&mut out).is_err());
+            assert_eq!(out, b"abc");
+            reader.read_to_end(&mut out)?;
+        } else {
+            let mut reader = MultiStreamReader::<bzip2::bufread::BzDecoder<_>>::new(source);
+            assert!(reader.read_to_end(&mut out).is_err());
+            assert_eq!(out, b"abc");
+            reader.read_to_end(&mut out)?;
+        }
+        assert_eq!(out, b"abcdef");
+
+        Ok(())
+    }
+
+    // Reads `data`, but the first read at offset `fail_at` fails. The next one carries on from
+    // there.
+    struct FailsOnceReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        fail_at: usize,
+        failed: bool,
+    }
+
+    impl<'a> FailsOnceReader<'a> {
+        fn new(data: &'a [u8], fail_at: usize) -> Self {
+            Self {
+                data,
+                pos: 0,
+                fail_at,
+                failed: false,
+            }
+        }
+    }
+
+    impl Read for FailsOnceReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.pos == self.fail_at && !self.failed {
+                self.failed = true;
+                return Err(io::Error::other("this read fails once"));
+            }
+
+            // We stop at `fail_at` so that a read can't skip over it.
+            let mut end = self.data.len().min(self.pos + buf.len());
+            if self.pos < self.fail_at {
+                end = end.min(self.fail_at);
+            }
+            let len = end - self.pos;
+            buf[..len].copy_from_slice(&self.data[self.pos..end]);
+            self.pos = end;
+            Ok(len)
+        }
+    }
+
+    // `Read::read` may be called with an empty buffer. That must not look like the end of a stream.
+    #[test]
+    fn multi_stream_reader_handles_an_empty_read() -> Result<()> {
+        let mut compressed = compress("project.gz", b"abc")?;
+        compressed.extend(compress("project.gz", b"def")?);
+
+        let mut reader = MultiStreamReader::<flate2::bufread::GzDecoder<_>>::new(&compressed[..]);
+        assert_eq!(reader.read(&mut [])?, 0);
+        let mut out = vec![];
+        reader.read_to_end(&mut out)?;
+        assert_eq!(out, b"abcdef");
+
+        Ok(())
+    }
+
+    fn compress(name: &str, data: &[u8]) -> Result<Vec<u8>> {
+        let mut out = vec![];
+        match Extension::from_path(Path::new(name))? {
+            Some(Extension::Gz | Extension::TarGz) => {
+                let mut w = flate2::write::GzEncoder::new(&mut out, flate2::Compression::default());
+                w.write_all(data)?;
+                w.finish()?;
+            }
+            Some(Extension::Bz2 | Extension::TarBz2) => {
+                let mut w = bzip2::write::BzEncoder::new(&mut out, bzip2::Compression::default());
+                w.write_all(data)?;
+                w.finish()?;
+            }
+            Some(Extension::Xz | Extension::TarXz) => {
+                let mut w = xz2::write::XzEncoder::new(&mut out, 6);
+                w.write_all(data)?;
+                w.finish()?;
+            }
+            Some(Extension::Zst | Extension::TarZst) => {
+                out = zstd::stream::encode_all(data, 0)?;
+            }
+            _ => return Err(anyhow!("no compressor for {name}")),
+        }
+        Ok(out)
     }
 
     // We only look at a member's extension to decide whether to keep it on the installed file. An
