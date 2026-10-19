@@ -639,7 +639,7 @@ impl ExeInstaller {
     }
 
     fn maybe_munged_install_path<P: AsRef<Path>>(&self, path: P) -> Result<PathBuf> {
-        let mut install_path = self.install_path.clone();
+        let install_path = self.install_path.clone();
 
         // If the user specifies an explicit path with `--rename-exe`, then we want to use that
         // exactly as given.
@@ -661,8 +661,7 @@ impl ExeInstaller {
         if let Some(ext) = ext {
             if ext.should_preserve_extension_on_install() {
                 debug!("preserving the {} extension on install", ext.extension());
-                install_path.set_extension(ext.extension_without_dot());
-                return Ok(install_path);
+                return Ok(add_extension(install_path, ext.extension_without_dot()));
             }
         }
 
@@ -671,23 +670,21 @@ impl ExeInstaller {
 
     // Windows only runs a file as a program if it has an extension like `.exe`. When the file we
     // install has no extension of its own to keep, like a gzipped binary, we add `.exe` so the
-    // installed file can be run. We append it instead of using `set_extension` so that a name with
-    // a dot, like `tool.v2`, keeps all of its parts.
+    // installed file can be run. If the install name already ends in an extension that Windows
+    // runs, like `--exe tool.cmd`, we trust the user and keep it.
     fn maybe_add_windows_exe_extension(&self, install_path: PathBuf) -> PathBuf {
         if !self.is_windows {
             return install_path;
         }
-        if install_path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("bat"))
-        {
+        if matches!(
+            file_name_extension(&install_path),
+            Ok(Some(ext)) if ext.is_windows_only()
+        ) {
             return install_path;
         }
 
         debug!("adding the .exe extension to the install path for Windows");
-        let mut name = install_path.clone().into_os_string();
-        name.push(".exe");
-        PathBuf::from(name)
+        add_extension(install_path, "exe")
     }
 
     #[cfg(target_family = "windows")]
@@ -701,6 +698,47 @@ impl ExeInstaller {
             Ok(()) => Ok(()),
             Err(e) => Err(anyhow::Error::new(e)),
         }
+    }
+}
+
+// We append the extension instead of using `set_extension`, because `set_extension` replaces
+// everything after the last dot, so a name like `lua5.4` would become `lua5.exe`. If the name
+// already ends with the extension, ignoring case, we leave it alone so we don't make
+// `tool.exe.exe`.
+//
+// But if the name ends in a different extension that we keep on installed files, as with
+// `--exe project.exe`, we replace it. A name like `project.exe.bat` would not run when you type
+// `project` on Windows, and the old extension doesn't describe the file anyway.
+fn add_extension(path: PathBuf, ext: &str) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    {
+        return path;
+    }
+
+    let path = if matches!(
+        file_name_extension(&path),
+        Ok(Some(e)) if e.should_preserve_extension_on_install()
+    ) {
+        path.with_extension("")
+    } else {
+        path
+    };
+
+    let mut name = path.into_os_string();
+    name.push(".");
+    name.push(ext);
+    PathBuf::from(name)
+}
+
+// We only look at the file name, since the directories above it don't matter here.
+// `Extension::from_path` can also panic on a path that isn't valid UTF-8, which a directory name
+// might not be.
+fn file_name_extension(path: &Path) -> Result<Option<Extension>> {
+    match path.file_name() {
+        Some(name) => Extension::from_path(Path::new(name)),
+        None => Ok(None),
     }
 }
 
@@ -1874,6 +1912,9 @@ mod tests {
     #[case::keeps_exe("project.exe", true, "project.exe")]
     #[case::keeps_upper_case_exe("PROJECT.EXE", true, "PROJECT.EXE")]
     #[case::keeps_bat("project.bat", true, "project.bat")]
+    #[case::keeps_cmd("project.cmd", true, "project.cmd")]
+    #[case::keeps_upper_case_vbs("project.VBS", true, "project.VBS")]
+    #[case::replaces_ps1("project.ps1", true, "project.exe")]
     #[case::keeps_dotted_name("tool.v2", true, "tool.v2.exe")]
     #[case::not_on_windows("project", false, "project")]
     fn maybe_add_windows_exe_extension(
@@ -1955,7 +1996,8 @@ mod tests {
                 let path = PathBuf::from(format!("foo.{installed_extension}"));
                 let ext = Extension::from_path(&path).unwrap().unwrap();
                 if ext.should_preserve_extension_on_install() {
-                    expect_install_path.set_extension(ext.extension_without_dot());
+                    expect_install_path =
+                        add_extension(expect_install_path, ext.extension_without_dot());
                 }
             }
         }
@@ -2208,6 +2250,80 @@ mod tests {
         let err = format!("{err:#}");
         assert!(err.contains(expect_err), "got error: {err}");
         assert!(!install_root.exists());
+
+        Ok(())
+    }
+
+    // The install name can have dots of its own, like `lua5.4`. Adding the member's extension must
+    // keep every part of that name.
+    #[rstest]
+    #[case::dotted_name_on_windows("lua5.4", "lua5.4.exe", true, "lua5.4.exe")]
+    #[case::dotted_name("tool.v2", "tool.v2.AppImage", false, "tool.v2.AppImage")]
+    #[case::plain_name("tool", "tool.AppImage", false, "tool.AppImage")]
+    #[case::name_already_has_the_extension("tool.exe", "tool.exe", true, "tool.exe")]
+    #[case::name_has_the_extension_in_another_case("tool.EXE", "tool.exe", true, "tool.EXE")]
+    // If the name ends in an extension we keep, like `--exe project.exe`, and the file has a
+    // different one, we replace it. `project.exe.bat` would not run when you type `project` on
+    // Windows.
+    #[case::name_has_another_kept_extension_on_windows(
+        "project.exe",
+        "project.bat",
+        true,
+        "project.bat"
+    )]
+    #[case::name_has_another_kept_extension("project.exe", "project.jar", false, "project.jar")]
+    #[case::name_has_exe_and_file_is_appimage(
+        "project.exe",
+        "project.AppImage",
+        false,
+        "project.AppImage"
+    )]
+    #[case::name_has_cmd_and_file_is_exe("project.cmd", "project.exe", true, "project.exe")]
+    #[case::name_has_cmd_and_file_has_no_kept_extension(
+        "project.cmd",
+        "project",
+        true,
+        "project.cmd"
+    )]
+    #[case::name_has_ps1_and_file_has_no_kept_extension(
+        "project.ps1",
+        "project",
+        true,
+        "project.exe"
+    )]
+    #[case::name_has_kept_extension_in_another_case(
+        "project.CMD",
+        "project.exe",
+        true,
+        "project.exe"
+    )]
+    // An extension we don't keep is part of the name, so we leave it in place.
+    #[case::name_has_unknown_extension("project.v2", "project.bat", true, "project.v2.bat")]
+    #[case::name_has_archive_extension("project.zip", "project.bat", true, "project.zip.bat")]
+    #[case::name_has_version_and_file_has_kept_extension(
+        "lua5.4",
+        "lua5.4.lua",
+        false,
+        "lua5.4.lua"
+    )]
+    fn exe_installer_adds_the_extension_to_the_install_name(
+        #[case] exe: &str,
+        #[case] member: &str,
+        #[case] is_windows: bool,
+        #[case] expect: &str,
+    ) -> Result<()> {
+        let td = tempdir()?;
+        let installer = ExeInstaller::new(
+            td.path().join(exe),
+            false,
+            false,
+            exe.to_string(),
+            is_windows,
+        );
+        assert_eq!(
+            installer.maybe_munged_install_path(member)?,
+            td.path().join(expect),
+        );
 
         Ok(())
     }
