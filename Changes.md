@@ -2,6 +2,12 @@
 
 ## NEXT - TBD
 
+- Fixed a bug where `ubi` on 64-bit Windows would not pick an asset named with `win32`, like
+  `tool-win32.zip`, when the release also had assets for other platforms. A 32-bit build runs on
+  64-bit Windows, so `ubi` now picks it when there's no 64-bit build. `ubi` also now knows that
+  `ia32` means 32-bit x86, and that in names like `tool-win32-x64.zip`, `win32` is the OS and the
+  arch comes after it. Before, 32-bit Windows treated every name with `win32` in it as a 32-bit
+  build, so it could pick `tool-win32-x64.zip` or `tool-win32-arm64.zip`.
 - Fixed a bug where a failed `--self-upgrade` on Windows left no `ubi.exe` behind. `ubi` renames
   itself to `ubi-old.exe` before the upgrade, and nothing renamed it back when the upgrade failed.
   Now `ubi` moves the old binary back.

@@ -363,6 +363,9 @@ pub(crate) fn x86_32_re() -> &'static Lazy<Regex> {
         (?:
             386 | i386 | i586 | i686
             |
+            # Node and Electron call 32-bit x86 `ia32`.
+            ia32
+            |
             x86[_-]32
             |
             # This is gross but the OS matcher will reject this on non-Windows
@@ -389,6 +392,9 @@ pub(crate) fn x86_64_re() -> &'static Lazy<Regex> {
         (?:
             386 | i386 | i586 | i686
             |
+            # Node and Electron call 32-bit x86 `ia32`.
+            ia32
+            |
             x86[_-]32
             |
             # The optional `v` level is a microarch level like `amd64v3`, which needs newer CPU
@@ -407,6 +413,9 @@ pub(crate) fn x86_64_re() -> &'static Lazy<Regex> {
             # This is gross but the OS matcher will reject this on non-Windows
             # platforms.
             win64
+            |
+            # A 32-bit Windows build runs on 64-bit Windows, and some projects only ship that.
+            win32
         )
         (?:
             \b
@@ -610,6 +619,7 @@ mod test {
     #[test_case("project-linux-i386.tar.gz", true ; "i386")]
     #[test_case("project.linux.i386", true ; "i386 as extension")]
     #[test_case("project-linux-i686.tar.gz", true ; "i686")]
+    #[test_case("project-linux-ia32.tar.gz", true ; "ia32")]
     #[test_case("project-linux-i3860.tar.gz", false ; "unknown suffix")]
     fn x86_32_re(name: &str, expect: bool) {
         assert_eq!(super::x86_32_re().is_match(name), expect, "{name}");
@@ -620,6 +630,8 @@ mod test {
     #[test_case("project-linux-x86_64v2.tar.gz", true ; "x86_64v2")]
     #[test_case("project-linux-x64v4.tar.gz", true ; "x64v4")]
     #[test_case("project-linux-i386.tar.gz", true ; "i386")]
+    #[test_case("project-win32.zip", true ; "win32")]
+    #[test_case("project-linux-ia32.tar.gz", true ; "ia32")]
     #[test_case("project-linux-amd64x.tar.gz", false ; "unknown suffix")]
     fn x86_64_re(name: &str, expect: bool) {
         assert_eq!(super::x86_64_re().is_match(name), expect, "{name}");

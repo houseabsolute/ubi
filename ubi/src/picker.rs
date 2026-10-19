@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
 
 use crate::{
     arch::{
@@ -193,10 +193,11 @@ impl<'a> AssetPicker<'a> {
         let mut matches: Vec<Asset> = vec![];
         if os_matches.len() == 1 {
             debug!("there is only one asset that matches our OS");
-            if arch_matcher.is_match(&os_matches[0].name) {
+            let name = arch_part_of_name(&os_matches[0].name);
+            if arch_matcher.is_match(&name) {
                 debug!("matches our CPU architecture");
                 matches.push(os_matches.remove(0));
-            } else if ALL_ARCHES_RE.is_match(&os_matches[0].name) {
+            } else if ALL_ARCHES_RE.is_match(&name) {
                 debug!("it matches a CPU architecture which is not ours");
             } else {
                 debug!("does not match any CPU architecture, so we will try it");
@@ -208,7 +209,7 @@ impl<'a> AssetPicker<'a> {
                     "matching CPU architecture against asset name = {}",
                     asset.name,
                 );
-                if arch_matcher.is_match(&asset.name) {
+                if arch_matcher.is_match(&arch_part_of_name(&asset.name)) {
                     debug!("matches our CPU architecture");
                     matches.push(asset.clone());
                 } else {
@@ -216,11 +217,39 @@ impl<'a> AssetPicker<'a> {
                 }
             }
 
+            // On x86-64 Windows a bare `win32`, as in `tool-win32.zip`, counts as our arch, so
+            // that we can install a project that only ships a 32-bit build. But an asset with no
+            // arch in its name, like `tool-windows.zip`, is more likely to be an x86-64 build, so
+            // when every match is a bare `win32` we take the assets with no arch instead. With
+            // `--matching`, we keep both for now, so that the user can still ask for the `win32`
+            // asset. Once that filter has run, `maybe_prefer_no_arch_over_win32` picks between
+            // whatever is left.
+            if self.running_on_windows_x86_64()
+                && !matches.is_empty()
+                && matches.iter().all(|a| is_bare_win32(&a.name))
+            {
+                let mut no_arch = os_matches
+                    .iter()
+                    .filter(|a| !ALL_ARCHES_RE.is_match(&arch_part_of_name(&a.name)))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if !no_arch.is_empty() {
+                    debug!(
+                        "only win32 assets matched our CPU architecture, so we will try the \
+                         assets without an architecture instead"
+                    );
+                    if self.matching.is_some() {
+                        no_arch.append(&mut matches);
+                    }
+                    matches = no_arch;
+                }
+            }
+
             if matches.is_empty() {
                 debug!("no assets matched our CPU architecture, will look for assets without an architecture");
                 for asset in os_matches {
                     debug!("matching against asset name = {}", asset.name);
-                    if ALL_ARCHES_RE.is_match(&asset.name) {
+                    if ALL_ARCHES_RE.is_match(&arch_part_of_name(&asset.name)) {
                         debug!("matches a CPU architecture which is not ours");
                     } else {
                         debug!("does not match any CPU architecture, so we will try it");
@@ -304,6 +333,7 @@ impl<'a> AssetPicker<'a> {
 
         // Apply --matching filter if there's multiple matches.
         let matches = self.maybe_filter_for_matching_string(matches)?;
+        let matches = self.maybe_prefer_no_arch_over_win32(matches);
 
         // This comes before 64-bit filtering so that we pick assets with just "arm" in the name
         // (not "arm64") on macOS ARM over something with "x86-64" in the name.
@@ -330,6 +360,24 @@ impl<'a> AssetPicker<'a> {
             .sorted_by_key(|a| a.name.clone())
             .next()
             .unwrap())
+    }
+
+    // With `--matching`, `arch_matches` keeps both the bare `win32` assets and the ones with no
+    // arch. If the `--matching` string didn't choose between them, as with `--matching msvc` for
+    // `tool-win32-msvc.zip` and `tool-windows-msvc.zip`, we still want the one with no arch.
+    fn maybe_prefer_no_arch_over_win32(&self, matches: Vec<Asset>) -> Vec<Asset> {
+        if !self.running_on_windows_x86_64()
+            || !matches.iter().any(|a| is_bare_win32(&a.name))
+            || matches.iter().all(|a| is_bare_win32(&a.name))
+        {
+            return matches;
+        }
+
+        debug!("dropping the win32 assets, since there are other assets we can use");
+        matches
+            .into_iter()
+            .filter(|a| !is_bare_win32(&a.name))
+            .collect()
     }
 
     fn maybe_filter_for_64_bit_arch(&self, matches: Vec<Asset>) -> Vec<Asset> {
@@ -479,6 +527,37 @@ impl<'a> AssetPicker<'a> {
     fn running_on_macos_arm(&self) -> bool {
         self.platform.target_os == Os::MacOS && self.platform.target_arch == Arch::AArch64
     }
+
+    fn running_on_windows_x86_64(&self) -> bool {
+        self.platform.target_os == Os::Windows && self.platform.target_arch == Arch::X86_64
+    }
+}
+
+// The arch regexes treat `win32` as 32-bit x86, since a name like `tool-win32.zip` has no other
+// arch in it. But Node-style names use `win32` as the OS and put the real arch after it, as in
+// `tool-win32-arm64.zip`. For those names we drop `win32` so only the real arch is matched.
+fn arch_part_of_name(name: &str) -> Cow<'_, str> {
+    let win32_re = win32_re();
+    if !win32_re.is_match(name) {
+        return Cow::Borrowed(name);
+    }
+
+    let without_win32 = win32_re.replace_all(name, "-");
+    if ALL_ARCHES_RE.is_match(&without_win32) {
+        Cow::Owned(without_win32.into_owned())
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
+// This is true when `win32` is the only arch in the name. `arch_part_of_name` drops `win32` from a
+// name that has another arch, so if it's still there, nothing else in the name is an arch.
+fn is_bare_win32(name: &str) -> bool {
+    win32_re().is_match(&arch_part_of_name(name))
+}
+
+fn win32_re() -> &'static Lazy<Regex> {
+    regex!(r"(?i)(?:\b|_)win32(?:\b|_)")
 }
 
 // A microarch level build like `amd64v3` needs newer CPU features and can crash on an older CPU,
@@ -619,6 +698,119 @@ mod test {
     #[case::x86_64_unknown_linux_gnu_pick_amd64_over_i386(
         "x86_64-unknown-linux-gnu",
         &["tool-linux-i386.tar.gz", "tool-linux-amd64.tar.gz"],
+        None,
+        None,
+        1
+    )]
+    #[case::x86_64_pc_windows_msvc_pick_win32_over_other_os(
+        "x86_64-pc-windows-msvc",
+        &["tool-win32.zip", "tool-linux-amd64.tar.gz"],
+        None,
+        None,
+        0
+    )]
+    #[case::x86_64_pc_windows_msvc_pick_win64_over_win32(
+        "x86_64-pc-windows-msvc",
+        &["tool-win32.zip", "tool-win64.zip"],
+        None,
+        None,
+        1
+    )]
+    // An asset with no arch in its name is more likely an x86-64 build than a 32-bit one, so it
+    // beats a bare `win32`.
+    #[case::x86_64_pc_windows_msvc_pick_no_arch_over_win32(
+        "x86_64-pc-windows-msvc",
+        &["tool-linux.tar.gz", "tool-win32.zip", "tool-windows.zip"],
+        None,
+        None,
+        2
+    )]
+    #[case::x86_64_pc_windows_msvc_pick_no_arch_exe_over_win32(
+        "x86_64-pc-windows-msvc",
+        &["tool-win32.exe", "tool-windows.exe"],
+        None,
+        None,
+        1
+    )]
+    // The user can still ask for the `win32` asset by name.
+    #[case::x86_64_pc_windows_msvc_matching_picks_win32_over_no_arch(
+        "x86_64-pc-windows-msvc",
+        &["tool-win32.zip", "tool-windows-debug.zip", "tool-windows.zip"],
+        Some("win32"),
+        None,
+        0
+    )]
+    // A `--matching` string that fits both kinds of asset doesn't change which one we prefer.
+    #[case::x86_64_pc_windows_msvc_matching_both_picks_no_arch_over_win32(
+        "x86_64-pc-windows-msvc",
+        &["tool-win32-msvc.zip", "tool-windows-gnu.zip", "tool-windows-msvc.zip"],
+        Some("msvc"),
+        None,
+        2
+    )]
+    // Here `win32` is the OS, so the `x64` asset is a real match for our arch and stays ahead of
+    // the asset with no arch.
+    #[case::x86_64_pc_windows_msvc_pick_win32_x64_over_no_arch(
+        "x86_64-pc-windows-msvc",
+        &["tool-win32-x64.zip", "tool-windows.zip"],
+        None,
+        None,
+        0
+    )]
+    // Other 32-bit names still beat an asset with no arch, as they always have.
+    #[case::x86_64_pc_windows_msvc_pick_i686_over_no_arch(
+        "x86_64-pc-windows-msvc",
+        &["tool-windows-i686.zip", "tool-windows.zip"],
+        None,
+        None,
+        0
+    )]
+    // A 32-bit Windows host has nothing better than the `win32` asset.
+    #[case::i686_pc_windows_msvc_pick_win32_over_no_arch(
+        "i686-pc-windows-msvc",
+        &["tool-win32.zip", "tool-windows.zip"],
+        None,
+        None,
+        0
+    )]
+    #[case::x86_64_pc_windows_msvc_pick_win32_x64_over_win32_arm64(
+        "x86_64-pc-windows-msvc",
+        &[
+            "biome-darwin-arm64",
+            "biome-darwin-x64",
+            "biome-linux-arm64",
+            "biome-linux-x64",
+            "biome-win32-arm64.exe",
+            "biome-win32-x64.exe"
+        ],
+        None,
+        None,
+        5
+    )]
+    #[case::x86_64_pc_windows_msvc_pick_win32_ia32_over_win32_arm64(
+        "x86_64-pc-windows-msvc",
+        &["tool-win32-arm64.zip", "tool-win32-ia32.zip"],
+        None,
+        None,
+        1
+    )]
+    #[case::i686_pc_windows_msvc_pick_win32_ia32_over_other_win32_arches(
+        "i686-pc-windows-msvc",
+        &["biome-win32-arm64.exe", "biome-win32-x64.exe", "biome-win32-ia32.exe"],
+        None,
+        None,
+        2
+    )]
+    #[case::i686_pc_windows_msvc_pick_win32_over_win32_x64(
+        "i686-pc-windows-msvc",
+        &["tool-win32-x64.zip", "tool-win32.zip"],
+        None,
+        None,
+        1
+    )]
+    #[case::aarch64_unknown_linux_gnu_ia32_is_not_arch_less(
+        "aarch64-unknown-linux-gnu",
+        &["tool-linux-ia32.tar.gz", "tool-linux.tar.gz"],
         None,
         None,
         1
