@@ -1,8 +1,8 @@
-use crate::{forge::Forge, installer::Installer, picker::AssetPicker};
+use crate::{extension::Extension, forge::Forge, installer::Installer, picker::AssetPicker};
 use anyhow::{anyhow, Context, Result};
 use log::debug;
 use reqwest::{
-    header::{HeaderValue, ACCEPT},
+    header::{HeaderValue, ACCEPT, CONTENT_DISPOSITION},
     Client, StatusCode,
 };
 use serde::{Deserialize, Serialize};
@@ -177,6 +177,33 @@ impl<'a> Ubi<'a> {
             return Err(anyhow!(msg));
         }
 
+        // In URL mode the asset name is just the last part of the URL. For an API asset URL that's
+        // an ID with no extension, and we need the extension to know how to unpack the file. The
+        // server usually sends the real name, so we use that. We only do this when the URL's name
+        // has no extension we know, so a server can't swap the type of a file the user named. We
+        // also need the server's name to have an extension we know. Otherwise it can't tell us the
+        // type, and an extension we don't know would make the install fail. In project mode the
+        // asset name comes from the release, and it's what the picker matched.
+        let server_file_name = if self.asset_url.is_some()
+            && !matches!(Extension::from_path(Path::new(file_name)), Ok(Some(_)))
+        {
+            resp.headers()
+                .get(CONTENT_DISPOSITION)
+                // Some servers send a raw UTF-8 name, which `to_str` rejects.
+                .and_then(|h| std::str::from_utf8(h.as_bytes()).ok())
+                .and_then(content_disposition_file_name)
+                .filter(|n| matches!(Extension::from_path(Path::new(n)), Ok(Some(_))))
+        } else {
+            None
+        };
+        let file_name = match &server_file_name {
+            Some(n) => {
+                debug!("using the file name `{n}` from the Content-Disposition header");
+                std::ffi::OsStr::new(n)
+            }
+            None => file_name,
+        };
+
         let td = tempdir().context("failed to create temporary directory for download")?;
         let archive_path = td.path().join(file_name);
         debug!("archive path is {}", archive_path.to_string_lossy());
@@ -205,6 +232,98 @@ impl<'a> Ubi<'a> {
             archive_path,
         })
     }
+}
+
+// Returns the last part of the file name in a `Content-Disposition` header, if there is one. We
+// prefer `filename*`, which can hold any UTF-8 name, over the plain `filename`.
+fn content_disposition_file_name(header: &str) -> Option<String> {
+    let mut plain = None;
+    let mut extended = None;
+    for param in split_header_params(header).into_iter().skip(1) {
+        let Some((key, value)) = param.split_once('=') else {
+            continue;
+        };
+        match key.trim().to_ascii_lowercase().as_str() {
+            "filename" => plain = unquote(value.trim()).and_then(|v| last_path_part(&v)),
+            // The RFC doesn't allow quotes around this value, but some servers send them anyway.
+            "filename*" => {
+                extended = unquote(value.trim())
+                    .and_then(|v| decode_extended_value(&v))
+                    .and_then(|v| last_path_part(&v));
+            }
+            _ => (),
+        }
+    }
+    extended.or(plain)
+}
+
+// The value looks like `UTF-8'en'name%20here`: a charset, a language that may be empty, and the
+// percent-encoded name. RFC 8187 only defines the UTF-8 and ISO-8859-1 charsets, and says to ignore
+// a value with a charset we don't support, so we return `None` and the caller uses the plain
+// `filename`. The language doesn't matter for a file name.
+fn decode_extended_value(value: &str) -> Option<String> {
+    let mut parts = value.splitn(3, '\'');
+    let (charset, _language, encoded) = (parts.next()?, parts.next()?, parts.next()?);
+    let bytes = percent_encoding::percent_decode_str(encoded);
+    if charset.eq_ignore_ascii_case("utf-8") {
+        bytes.decode_utf8().ok().map(std::borrow::Cow::into_owned)
+    } else if charset.eq_ignore_ascii_case("iso-8859-1") {
+        // Every ISO-8859-1 byte is the Unicode code point with the same number.
+        Some(bytes.map(char::from).collect())
+    } else {
+        None
+    }
+}
+
+// Splits a header on `;`, but not on a `;` inside a quoted string, since a quoted file name can
+// contain one.
+fn split_header_params(header: &str) -> Vec<&str> {
+    let mut params = vec![];
+    let mut start = 0;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (i, c) in header.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if in_quotes && c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            in_quotes = !in_quotes;
+        } else if c == ';' && !in_quotes {
+            params.push(&header[start..i]);
+            start = i + 1;
+        }
+    }
+    params.push(&header[start..]);
+    params
+}
+
+// Returns the value without its quotes and with any `\` escapes removed. A value with an opening
+// quote but no closing quote is broken, so we return `None` rather than guess.
+fn unquote(value: &str) -> Option<String> {
+    let Some(inner) = value.strip_prefix('"') else {
+        return Some(value.to_string());
+    };
+    let inner = inner.strip_suffix('"')?;
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            out.extend(chars.next());
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+// The name comes from the server, so it could have a path in it. We only use the last part so the
+// download always goes in the temp dir. This also rejects names like `` and `..`.
+fn last_path_part(name: &str) -> Option<String> {
+    Path::new(name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(String::from)
 }
 
 #[cfg(test)]
@@ -398,6 +517,182 @@ mod tests {
             Some(std::ffi::OsStr::new(expect_file_name)),
         );
         assert!(!outside.path().join("x-linux-amd64").exists());
+
+        Ok(())
+    }
+
+    #[rstest]
+    #[case::plain("attachment; filename=tool.tar.gz", Some("tool.tar.gz"))]
+    #[case::quoted(r#"attachment; filename="tool.tar.gz""#, Some("tool.tar.gz"))]
+    #[case::extended("attachment; filename*=UTF-8''t%C3%B6ol.tar.gz", Some("töol.tar.gz"))]
+    #[case::extended_wins(
+        "attachment; filename=plain.zip; filename*=UTF-8''ext.zip",
+        Some("ext.zip")
+    )]
+    #[case::key_case("attachment; FileName=tool.zip", Some("tool.zip"))]
+    #[case::has_a_path(r#"attachment; filename="../../etc/tool.zip""#, Some("tool.zip"))]
+    #[case::semicolon_in_quotes(r#"attachment; filename="a;b.tar.gz""#, Some("a;b.tar.gz"))]
+    #[case::escaped_quote(r#"attachment; filename="a\"b.zip""#, Some("a\"b.zip"))]
+    #[case::no_closing_quote(r#"attachment; filename="tool.zip"#, None)]
+    #[case::bad_extended_falls_back(
+        "attachment; filename=tool.zip; filename*=UTF-8''..",
+        Some("tool.zip")
+    )]
+    // RFC 8187 allows a language between the two `'` characters.
+    #[case::extended_with_language(
+        "attachment; filename*=UTF-8'en'tool.tar.gz",
+        Some("tool.tar.gz")
+    )]
+    // The RFC doesn't allow quotes here, but some servers send them anyway.
+    #[case::extended_quoted(
+        r#"attachment; filename=plain.zip; filename*="UTF-8''tool.tar.gz""#,
+        Some("tool.tar.gz")
+    )]
+    #[case::extended_iso_8859_1(
+        "attachment; filename=tool.zip; filename*=ISO-8859-1''t%F6ol.tar.gz",
+        Some("töol.tar.gz")
+    )]
+    #[case::extended_unknown_charset(
+        "attachment; filename=tool.zip; filename*=x-unknown''t%F6ol.tar.gz",
+        Some("tool.zip")
+    )]
+    #[case::extended_empty_charset(
+        "attachment; filename=tool.zip; filename*=''tool.tar.gz",
+        Some("tool.zip")
+    )]
+    #[case::extended_without_charset(
+        "attachment; filename=tool.zip; filename*=tool.tar.gz",
+        Some("tool.zip")
+    )]
+    #[case::empty(r#"attachment; filename="""#, None)]
+    #[case::dot_dot("attachment; filename=..", None)]
+    #[case::no_file_name("attachment", None)]
+    #[case::inline_no_file_name("inline", None)]
+    fn content_disposition_file_name(#[case] header: &str, #[case] expect: Option<&str>) {
+        assert_eq!(
+            super::content_disposition_file_name(header).as_deref(),
+            expect
+        );
+    }
+
+    // An API asset URL ends in an ID, not a file name. The server tells us the real file name, and
+    // we need it to know the file's type. When the URL's name already has a type we know, we keep
+    // it. When the server's name doesn't have a type we know, it can't help, and an extension we
+    // don't know would make the install fail, so we keep the URL's name then too.
+    #[rstest]
+    #[case::api_asset_url(
+        "/repos/owner/repo/releases/assets/12345",
+        "project-linux-amd64.tar.gz",
+        "project-linux-amd64.tar.gz"
+    )]
+    #[case::url_has_an_extension(
+        "/files/project-linux-amd64.zip",
+        "project-linux-amd64.tar.gz",
+        "project-linux-amd64.zip"
+    )]
+    #[case::server_name_has_an_unknown_extension(
+        "/download/latest",
+        "project-linux-amd64.bin",
+        "latest"
+    )]
+    #[case::server_name_has_no_extension("/download/latest", "project-linux-amd64", "latest")]
+    #[case::url_has_an_unknown_extension(
+        "/download/latest.bin",
+        "project-linux-amd64.tar.gz",
+        "project-linux-amd64.tar.gz"
+    )]
+    // Some servers send a raw UTF-8 name, which `HeaderValue::to_str` rejects.
+    #[case::server_name_is_raw_utf8(
+        "/repos/owner/repo/releases/assets/12345",
+        "pröject-linux-amd64.tar.gz",
+        "pröject-linux-amd64.tar.gz"
+    )]
+    #[test_log::test(tokio::test)]
+    async fn url_mode_download_file_name(
+        #[case] path: &str,
+        #[case] server_file_name: &str,
+        #[case] expect_file_name: &str,
+    ) -> Result<()> {
+        let mut server = Server::new_async().await;
+        let mock = server
+            .mock("GET", path)
+            .with_status(200)
+            .with_header(
+                "content-disposition",
+                &format!("attachment; filename={server_file_name}"),
+            )
+            .with_body("asset")
+            .create_async()
+            .await;
+
+        let server_url = server.url();
+        let url_str = Url::parse(&server_url)?.join(path)?.to_string();
+        let mut ubi = UbiBuilder::new()
+            .url(&url_str)
+            .api_base_url(&server_url)
+            .platform(linux_platform())
+            .token(TOKEN)
+            .build()?;
+        let asset = ubi.asset().await?;
+        let download = ubi.download_asset(&ubi.reqwest_client, asset).await?;
+
+        mock.assert_async().await;
+        assert_eq!(
+            download.archive_path.file_name(),
+            Some(std::ffi::OsStr::new(expect_file_name)),
+        );
+
+        Ok(())
+    }
+
+    // In project mode the asset name comes from the release, and it's what the picker matched, so
+    // the server's name must not replace it, even when the release's name has no extension.
+    #[test_log::test(tokio::test)]
+    async fn project_mode_download_ignores_the_server_file_name() -> Result<()> {
+        let mut forge = Server::new_async().await;
+        let path = "/test/project/releases/download/v1.0.0/project-Linux-x86_64";
+        let asset_url = Url::parse(&forge.url())?.join(path)?;
+        let release = forge
+            .mock("GET", "/repos/test/project/releases/latest")
+            .with_status(200)
+            .with_body(
+                serde_json::json!({
+                    "assets": [{ "name": "project-Linux-x86_64", "browser_download_url": asset_url }],
+                    "published_at": "2024-01-01T00:00:00Z",
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let download = forge
+            .mock("GET", path)
+            .with_status(200)
+            .with_header(
+                "content-disposition",
+                "attachment; filename=project-Linux-x86_64.tar.gz",
+            )
+            .with_body("asset")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let forge_url = forge.url();
+        let mut ubi = UbiBuilder::new()
+            .project("test/project")
+            .platform(linux_platform())
+            .api_base_url(&forge_url)
+            .token(TOKEN)
+            .build()?;
+        let asset = ubi.asset().await?;
+        let downloaded = ubi.download_asset(&ubi.reqwest_client, asset).await?;
+
+        release.assert_async().await;
+        download.assert_async().await;
+        assert_eq!(
+            downloaded.archive_path.file_name(),
+            Some(std::ffi::OsStr::new("project-Linux-x86_64")),
+        );
 
         Ok(())
     }
