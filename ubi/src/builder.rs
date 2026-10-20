@@ -384,7 +384,10 @@ fn parse_project_name(
     forge: Option<ForgeType>,
 ) -> Result<(String, ForgeType)> {
     let (parsed, from) = if let Some(project) = project {
-        if project.starts_with("http") {
+        // We check for the whole scheme because an owner name like `httpie` also starts with
+        // "http".
+        let lower = project.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
             (
                 Url::parse(project)
                     .with_context(|| format!("failed to parse project URL: {project}"))?,
@@ -561,6 +564,35 @@ mod test {
         }
 
         Ok(())
+    }
+
+    // Only a value with a URL scheme is a URL. An owner name can start with "http" too.
+    #[rstest]
+    #[case::owner_starts_with_http("httpie/cli", "httpie/cli")]
+    #[case::owner_is_https("https/repo", "https/repo")]
+    #[case::upper_case_scheme("HTTPS://github.com/httpie/cli", "httpie/cli")]
+    fn parse_project_name_only_treats_a_scheme_as_a_url(
+        #[case] project: &str,
+        #[case] expect: &str,
+    ) -> Result<()> {
+        let (project_name, forge_type) = super::parse_project_name(Some(project), None, None)?;
+        assert_eq!(project_name, expect);
+        assert_eq!(forge_type, ForgeType::GitHub);
+
+        Ok(())
+    }
+
+    // `Url::join` returns an absolute URL as is, so a good URL parses the same either way. The
+    // scheme check only shows in the error for a bad one, which should say it's a bad URL.
+    #[rstest]
+    #[case::lower_case_scheme("https://[::1")]
+    #[case::upper_case_scheme("HTTPS://[::1")]
+    fn parse_project_name_reports_a_bad_url(#[case] project: &str) {
+        let err = super::parse_project_name(Some(project), None, None).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("failed to parse project URL: {project}")
+        );
     }
 
     // An explicit forge must win over the guess we make from the URL's host, since a self-hosted
