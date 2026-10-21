@@ -334,7 +334,9 @@ doesn't exist.
 You can run `ubi --self-upgrade` to upgrade `ubi` using `ubi`. Note that you must have write
 permissions to the directory containing `ubi` for this to work.
 
-On Windows, this leaves behind a file named `ubi-old.exe` that must be deleted manually.
+On Windows, this leaves behind a file named `ubi-old.exe` that must be deleted manually. If you run
+`ubi-old.exe --self-upgrade`, the new version is installed as `ubi.exe`, since Windows won't let a
+program replace its own file while it runs.
 
 ## Best Practices for Using `ubi` in CI
 

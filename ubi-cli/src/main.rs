@@ -325,9 +325,11 @@ fn make_ubi(
 ) -> Result<(Ubi<'_>, Option<OldExe>)> {
     if matches.get_flag("self-upgrade") {
         let ubi_exe_path = current_exe().context("could not find path for current executable")?;
+        let ubi_exe_path = resolve_exe_symlinks(&ubi_exe_path)?;
         return self_upgrade_ubi(
             &ubi_exe_path,
             matches.get_one::<u32>("min-age-days").copied(),
+            cfg!(target_os = "windows"),
         );
     }
 
@@ -374,28 +376,93 @@ fn make_ubi(
     Ok((builder.build()?, None))
 }
 
+// On some platforms, like macOS, `env::current_exe` gives the path that was run, which can be a
+// symlink to the real exe. Installing replaces the file at the install path, so without this we
+// would replace the link with the new version and leave the real exe, and any other links to it,
+// at the old version. We leave Windows alone, since `canonicalize` gives a `\\?\` path there, and
+// the running exe is moved aside by its path.
+#[cfg(not(target_os = "windows"))]
+fn resolve_exe_symlinks(path: &Path) -> Result<PathBuf> {
+    path.canonicalize()
+        .with_context(|| format!("could not resolve the path `{}`", path.display()))
+}
+
+#[cfg(target_os = "windows")]
+#[allow(clippy::unnecessary_wraps)]
+fn resolve_exe_symlinks(path: &Path) -> Result<PathBuf> {
+    Ok(path.to_path_buf())
+}
+
+// We take `is_windows` instead of checking the target OS here so the tests can check the Windows
+// behavior on every platform.
 fn self_upgrade_ubi(
     ubi_exe_path: &Path,
     min_age_days: Option<u32>,
+    is_windows: bool,
 ) -> Result<(Ubi<'static>, Option<OldExe>)> {
-    let mut builder = UbiBuilder::new().project("houseabsolute/ubi").install_dir(
-        ubi_exe_path
-            .parent()
-            .ok_or_else(|| anyhow!("executable path `{}` has no parent", ubi_exe_path.display()))?,
-    );
+    // The user may have installed ubi under another name, like `ubi-bin`, so we install the new
+    // version under the running exe's own name. Otherwise we'd write a new `ubi` next to it and
+    // leave the old version in place. `rename_exe_to` borrows the name for as long as the `Ubi`
+    // lives, and the path is only made in `make_ubi`, so we leak it. This happens once per run.
+    let exe_name = ubi_exe_path
+        .file_name()
+        .ok_or_else(|| {
+            anyhow!(
+                "executable path `{}` has no file name",
+                ubi_exe_path.display()
+            )
+        })?
+        .to_str()
+        .ok_or_else(|| {
+            anyhow!(
+                "the file name in the executable path `{}` is not valid UTF-8, so ubi cannot \
+                 upgrade itself under that name",
+                ubi_exe_path.display()
+            )
+        })?;
+    let install_name = self_upgrade_install_name(exe_name, is_windows);
+    let replaces_running_exe = install_name == exe_name;
+    let install_name: &'static str = Box::leak(install_name.to_string().into_boxed_str());
+    let install_dir = ubi_exe_path
+        .parent()
+        .ok_or_else(|| anyhow!("executable path `{}` has no parent", ubi_exe_path.display()))?;
+    let mut builder = UbiBuilder::new()
+        .project("houseabsolute/ubi")
+        .install_dir(install_dir)
+        .rename_exe_to(install_name);
     if let Some(days) = min_age_days {
         builder = builder.min_age_days(days);
     }
     let ubi = builder.build()?;
 
+    // We say this after the build, so that we don't promise an install that the build then rejects.
+    if !replaces_running_exe {
+        println!(
+            "{exe_name} is running, so the new version will be installed at {}",
+            install_dir.join(install_name).display(),
+        );
+    }
+
     // Windows won't let us replace the exe that is running, but it does let us rename it.
-    let old_exe = if cfg!(target_os = "windows") {
+    let old_exe = if is_windows && replaces_running_exe {
         Some(OldExe::move_aside(ubi_exe_path)?)
     } else {
         None
     };
 
     Ok((ubi, old_exe))
+}
+
+// On Windows, a self-upgrade renames the running exe to `ubi-old.exe` and leaves it behind. If the
+// user runs that file to upgrade again, we can't install over it while it runs. We can't know what
+// it was called before it was moved aside, so we install the new version under the default name,
+// `ubi.exe`.
+fn self_upgrade_install_name(exe_name: &str, is_windows: bool) -> &str {
+    if is_windows && exe_name.eq_ignore_ascii_case(OLD_EXE_NAME) {
+        "ubi.exe"
+    } else {
+        exe_name
+    }
 }
 
 fn finish(res: Result<()>, old_exe: Option<OldExe>) -> i32 {
@@ -419,6 +486,8 @@ fn finish(res: Result<()>, old_exe: Option<OldExe>) -> i32 {
     }
 }
 
+const OLD_EXE_NAME: &str = "ubi-old.exe";
+
 struct OldExe {
     exe: PathBuf,
     old: PathBuf,
@@ -427,7 +496,7 @@ struct OldExe {
 impl OldExe {
     fn move_aside(exe: &Path) -> Result<OldExe> {
         let mut old = exe.to_path_buf();
-        old.set_file_name("ubi-old.exe");
+        old.set_file_name(OLD_EXE_NAME);
         debug!("renaming {} to {}", exe.display(), old.display());
         std::fs::rename(exe, &old)
             .with_context(|| format!("failed to rename {} to {}", exe.display(), old.display()))?;
@@ -859,6 +928,133 @@ mod tests {
             debug.contains("min_age_days: Some(7)"),
             "min_age_days was not set to 7",
         );
+    }
+
+    // A user may have installed ubi under another name, like `ubi-bin`. A self-upgrade has to
+    // replace that file, not write a new `ubi` next to it and leave the old one in place.
+    #[test]
+    #[serial]
+    fn self_upgrade_replaces_the_running_exe_under_its_own_name() {
+        let _guard = EnvGuard::new(&[]);
+        let matches = cmd()
+            .try_get_matches_from(["ubi", "--self-upgrade"])
+            .unwrap();
+        let td = tempfile::tempdir().unwrap();
+        // The temp dir can be under a symlink, as on macOS, and a self-upgrade resolves those.
+        let exe_path = td.path().canonicalize().unwrap().join("ubi-bin");
+        // On Windows, a self-upgrade moves the current exe aside before installing, so it has to
+        // exist.
+        std::fs::write(&exe_path, "").unwrap();
+        let (ubi, _) = make_ubi(&matches, || Ok(exe_path.clone())).unwrap();
+        // `Ubi` has no getter for this, so we look at its debug output. The debug output is not in
+        // the failure message, so a failed test can't print anything else from the `Ubi`.
+        let debug = format!("{ubi:?}");
+        assert!(
+            debug.contains(&format!("install_path: {exe_path:?}")),
+            "the install path was not {}",
+            exe_path.display(),
+        );
+    }
+
+    // On macOS, `env::current_exe` gives the path that was run, which can be a symlink. Installing
+    // replaces the file at the install path, so we have to install over the real exe, or the link
+    // would become the new version and the real exe would stay at the old one.
+    #[cfg(target_family = "unix")]
+    #[test]
+    #[serial]
+    fn self_upgrade_replaces_the_exe_that_a_symlink_points_to() {
+        let _guard = EnvGuard::new(&[]);
+        let matches = cmd()
+            .try_get_matches_from(["ubi", "--self-upgrade"])
+            .unwrap();
+        let td = tempfile::tempdir().unwrap();
+        let root = td.path().canonicalize().unwrap();
+        let real_dir = root.join("opt");
+        let link_dir = root.join("bin");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        std::fs::create_dir_all(&link_dir).unwrap();
+        let exe_path = real_dir.join("ubi-real");
+        std::fs::write(&exe_path, "").unwrap();
+        let link_path = link_dir.join("ubi");
+        std::os::unix::fs::symlink(&exe_path, &link_path).unwrap();
+
+        let (ubi, _) = make_ubi(&matches, || Ok(link_path.clone())).unwrap();
+        // `Ubi` has no getter for this, so we look at its debug output. The debug output is not in
+        // the failure message, so a failed test can't print anything else from the `Ubi`.
+        let debug = format!("{ubi:?}");
+        assert!(
+            debug.contains(&format!("install_path: {exe_path:?}")),
+            "the install path was not {}",
+            exe_path.display(),
+        );
+    }
+
+    // We install the new version under the running exe's name, and that name has to be a string.
+    // The error should say that, and not that the path has no file name.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn self_upgrade_error_for_a_name_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let exe_path = Path::new("/some/dir").join(std::ffi::OsStr::from_bytes(b"ubi-\xff"));
+        let Err(err) = self_upgrade_ubi(&exe_path, None, false) else {
+            panic!("expected an error for a name that is not valid UTF-8");
+        };
+        assert!(
+            err.to_string().contains("is not valid UTF-8"),
+            "got error: {err}",
+        );
+    }
+
+    // On Windows we move the running exe aside before installing over it. When we're running from
+    // the `ubi-old.exe` that an earlier upgrade left behind, we install `ubi.exe` instead, so there
+    // is nothing to move aside.
+    #[rstest::rstest]
+    #[case::running_exe("ubi.exe", "ubi.exe", true)]
+    #[case::old_exe("ubi-old.exe", "ubi.exe", false)]
+    #[serial]
+    fn self_upgrade_on_windows(
+        #[case] exe_name: &str,
+        #[case] install_name: &str,
+        #[case] moves_aside: bool,
+    ) -> Result<()> {
+        let _guard = EnvGuard::new(&[]);
+        let td = tempfile::tempdir()?;
+        let exe_path = td.path().join(exe_name);
+        std::fs::write(&exe_path, "old")?;
+
+        let (ubi, old_exe) = self_upgrade_ubi(&exe_path, None, true)?;
+        assert_eq!(old_exe.is_some(), moves_aside);
+        assert_eq!(exe_path.exists(), !moves_aside);
+        assert!(td.path().join(OLD_EXE_NAME).exists());
+
+        // `Ubi` has no getter for this, so we look at its debug output. The debug output is not in
+        // the failure message, so a failed test can't print anything else from the `Ubi`.
+        let install_path = td.path().join(install_name);
+        let debug = format!("{ubi:?}");
+        assert!(
+            debug.contains(&format!("install_path: {install_path:?}")),
+            "the install path was not {}",
+            install_path.display(),
+        );
+
+        Ok(())
+    }
+
+    // On Windows, a self-upgrade leaves the old exe behind as `ubi-old.exe`. If the user runs that
+    // file to upgrade again, we can't replace it while it runs, so we install `ubi.exe` instead.
+    #[rstest::rstest]
+    #[case::plain_name("ubi.exe", true, "ubi.exe")]
+    #[case::other_name("ubi-bin.exe", true, "ubi-bin.exe")]
+    #[case::old_exe("ubi-old.exe", true, "ubi.exe")]
+    #[case::old_exe_in_upper_case("UBI-OLD.EXE", true, "ubi.exe")]
+    #[case::old_exe_name_not_on_windows("ubi-old.exe", false, "ubi-old.exe")]
+    fn self_upgrade_install_name_for(
+        #[case] exe_name: &str,
+        #[case] is_windows: bool,
+        #[case] expect: &str,
+    ) {
+        assert_eq!(self_upgrade_install_name(exe_name, is_windows), expect);
     }
 
     // `env::current_exe` can fail, for example on Linux when `/proc` is not mounted. Only
