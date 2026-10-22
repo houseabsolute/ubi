@@ -139,7 +139,8 @@ fn cmd() -> Command {
                     "Minimum age in days for releases. Only releases at least this many days old",
                     " will be installed. This is useful for mitigating supply chain attacks. It's",
                     " especially useful for projects that use GitHub's immutable releases",
-                    " feature. You cannot pass this with --tag or --url.",
+                    " feature. This can only be passed with --project or --self-upgrade. You",
+                    " cannot pass this with --tag or --url.",
                 )),
             "UBI_MIN_AGE_DAYS",
         ))
