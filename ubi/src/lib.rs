@@ -27,19 +27,26 @@
 //!
 //! ## Installed Executable Naming
 //!
-//! If the release is in the form of a tarball or zip file, `ubi` will look in that archive file for
-//! a file that matches the value given for the `exe` field, if any. Otherwise it looks for a file
-//! with the same name as the project. In either case, the file will be installed with the name it
-//! has in the archive file.
+//! If you call [`UbiBuilder::rename_exe_to`], the executable is installed with exactly that name.
+//! No extension is added to it, not even `.exe` on Windows.
 //!
-//! If the release is in the form of a bare executable or a compressed executable, then the
-//! installed executable will use the name of the project instead. For files with a `.exe`, `.jar`,
-//! `.phar`, `.py`, `.pyz` `.sh`, or `.AppImage`, the installed executable will be
-//! `$project_name.$extension`.
+//! Otherwise, the installed name is the value passed to [`UbiBuilder::exe`] if you set one, or the
+//! project name if you didn't. This is the same whether the release is an archive file, a
+//! compressed executable, or a bare executable. So if a tarball for `houseabsolute/precious`
+//! contains `precious-linux-amd64`, it is installed as `precious`.
 //!
-//! This is a bit inconsistent, but it's how `ubi` has behaved since it was created, and I find this
-//! to be the sanest behavior. Some projects, for example `rust-analyzer`, provide releases as
-//! executables with names like `rust-analyzer-x86_64-apple-darwin` and
+//! If the file has an extension for an executable or script, like `.exe`, `.bat`, `.jar`, `.py`,
+//! `.sh`, or `.AppImage`, that extension is kept, so a file named `tool-linux.py` from a project
+//! named `tool` is installed as `tool.py`. This only applies to bare files and files in an archive.
+//! For a compressed file like `tool-linux.py.gz`, `ubi` only looks at the `.gz` extension, so it is
+//! installed as `tool`. On Windows, if there is no extension to keep, `.exe` is added, unless the
+//! name already ends in `.bat`, `.cmd`, `.exe`, or `.vbs`. If the name already ends in an extension
+//! that is kept and `ubi` adds a different one, the new extension replaces the old one. For
+//! example, `--exe tool.exe` with a file named `tool.bat` installs `tool.bat`.
+//!
+//! Using the project name instead of the file's own name makes sense because many projects put the
+//! version or platform in their file names. For example, `rust-analyzer` provides releases as
+//! compressed executables with names like `rust-analyzer-x86_64-apple-darwin` and
 //! `rust-analyzer-x86_64-unknown-linux-musl`, so installing these as `rust-analyzer` seems like
 //! better behavior.
 //!

@@ -153,11 +153,10 @@ impl<'a> UbiBuilder<'a> {
         self
     }
 
-    /// The name to use when installing the executable. This is useful if the executable in the
-    /// archive file has a name that includes a version number or platform information. If this is
-    /// not set, then the executable will be installed with the name it has in the archive
-    /// file. Note that this name is used as-is, so on Windows, `.exe` will not be appended to the
-    /// name given.
+    /// The name to use when installing the executable, if you want something other than the
+    /// [`Self::exe`] value or the project name. If this is not set, then the executable is
+    /// installed with the name passed to `exe`, or the project name if that isn't set either. Note
+    /// that this name is used as-is, so no extension is added to it, not even `.exe` on Windows.
     ///
     /// You cannot call `extract_all` if you set this.
     #[must_use]
