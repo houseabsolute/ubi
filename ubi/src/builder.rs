@@ -235,10 +235,11 @@ impl<'a> UbiBuilder<'a> {
         self
     }
 
-    /// Set the forge type to use for fetching assets and release information. This determines which
-    /// REST API is used to get information about releases and to download the release. If this isn't
-    /// set, then this will be determined from the hostname in the url, if that is set.  Otherwise,
-    /// the default is GitHub.
+    /// Set the forge type to use for fetching assets and release information. This determines
+    /// which REST API is used to get information about releases and to download the release. If
+    /// this isn't set, then the host in the `project` or `url` value is checked for codeberg.org
+    /// (Forgejo) or gitlab.com (GitLab). If it has any other host, or no host at all, the default
+    /// is GitHub. So you need to set this for a self-hosted GitLab or Forgejo server.
     #[must_use]
     pub fn forge(mut self, forge: ForgeType) -> Self {
         self.forge = Some(forge);
