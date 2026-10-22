@@ -187,7 +187,9 @@ fn cmd() -> Command {
                 .help(concat!(
                     "The base URL for the forge site's API. This is useful for testing or if you want",
                     " to operate against an Enterprise version of GitHub or GitLab. This should be",
-                    " something like `https://github.my-corp.example.com/api/v4`.",
+                    " the full URL to the root of the API, such as",
+                    " `https://github.my-corp.example.com/api/v3` for GitHub Enterprise or",
+                    " `https://gitlab.my-corp.example.com/api/v4` for GitLab.",
                 )),
             "UBI_API_BASE_URL",
         ))

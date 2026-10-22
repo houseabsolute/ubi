@@ -247,8 +247,9 @@ impl<'a> UbiBuilder<'a> {
     }
 
     /// Set the base URL for the forge site's API. This is useful for testing or if you want to
-    /// operate against an Enterprise version of GitHub or GitLab. This should be something like
-    /// `https://github.my-corp.example.com/api/v4`.
+    /// operate against an Enterprise version of GitHub or GitLab. This should be the full URL to
+    /// the root of the API, such as `https://github.my-corp.example.com/api/v3` for GitHub
+    /// Enterprise or `https://gitlab.my-corp.example.com/api/v4` for GitLab.
     #[must_use]
     pub fn api_base_url(mut self, api_base_url: &'a str) -> Self {
         self.api_base_url = Some(api_base_url);
