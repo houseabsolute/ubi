@@ -252,12 +252,16 @@ this in several stages:
 At this point, any remaining assets should work on your platform, so if there's more than one match,
 it attempts to pick the best one.
 
-- If you've provided a `--matching` string, this is used as a filter at this point.
-- If your platform is macOS on ARM64 and there are assets for both x86-64 and ARM64, it filters out
-  the non-ARM64 assets. If there are no ARM64 assets but there is a universal asset with `all` in
-  its name, it keeps only the universal assets.
-- If it finds both 64-bit and 32-bit assets and you are on a 64-bit platform, it filters out the
-  32-bit assets.
+- If you've provided a `--matching` string, this is used as a filter at this point. If no asset
+  contains the string, `ubi` exits with an error.
+- If your platform is macOS on ARM64 and any assets are ARM64 builds, it keeps only those. If there
+  are no ARM64 assets but there is a universal asset with `all` in its name, it keeps only the
+  universal assets.
+- If you are on a 64-bit platform and some asset names show they are 64-bit, it drops the assets
+  that don't.
+- If some assets are builds for an x86-64 microarchitecture level, like `amd64v3` or `x86_64-v2`,
+  and some are plain builds, it filters out the level builds. These need newer CPU features and can
+  crash on an older CPU. If only level builds are left, it keeps them all.
 - If some assets are AppImages and some are archive files, it drops the archive files. An AppImage
   holds everything the program needs to run, while an archive is often a bundle of the program and
   its support files, and `ubi` only installs the program from it unless you pass `--extract-all`.

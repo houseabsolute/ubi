@@ -99,13 +99,12 @@
 //! - First it filters based on your OS, which is something like Linux, macOS, Windows, FreeBSD,
 //!   etc. It looks at the asset filenames to see which ones match your OS, using a (hopefully
 //!   complete) regex.
-//! - Next it filters based on your CPU architecture, which is something like x86-64, ARM64, `PowerPC`,
-//!   etc. Again, this is done with a regex.
+//! - Next it filters based on your CPU architecture, which is something like x86-64, ARM64,
+//!   `PowerPC`, etc. Again, this is done with a regex.
 //! - If you are running on a Linux system using musl as its libc, it will also filter out anything
 //!   _not_ compiled against musl. This filter looks to see if the file name contains an indication
 //!   of which libc it was compiled against. Typically, this is something like "-gnu" or "-musl". If
-//!   it does contain this indicator, names that are _not_ musl are filtered out. However, if there
-//!   is no libc indicator, the asset will still be included. You can use the
+//!   it does contain this indicator, names that are _not_ musl are filtered out. You can use the
 //!   [`UbiBuilder::is_musl`] method to explicitly say that the platform is using musl. If this
 //!   isn't set, then it will try to detect if you are using musl by looking at the output of `ldd
 //!   /bin/ls`. However, if there is no libc indicator, the asset will still be included, but musl
@@ -114,19 +113,23 @@
 //! At this point, any remaining assets should work on your platform, so if there's more than one
 //! match, it attempts to pick the best one.
 //!
-//! - If it finds both 64-bit and 32-bit assets and you are on a 64-bit platform, it filters out the
-//!   32-bit assets.
 //! - If you've provided a string to [`UbiBuilder::matching`], this is used as a filter at this
-//!   point.
-//! - If your platform is macOS on ARM64 and there are assets for both x86-64 and ARM64, it filters
-//!   out the non-ARM64 assets.
+//!   point. If no asset contains the string, this returns an error.
+//! - If your platform is macOS on ARM64 and any assets are ARM64 builds, it keeps only those. If
+//!   there are no ARM64 assets but there is a universal asset with `all` in its name, it keeps only
+//!   the universal assets.
+//! - If you are on a 64-bit platform and some asset names show they are 64-bit, it drops the assets
+//!   that don't.
+//! - If some assets are builds for an x86-64 microarchitecture level, like `amd64v3` or
+//!   `x86_64-v2`, and some are plain builds, it filters out the level builds. These need newer CPU
+//!   features and can crash on an older CPU. If only level builds are left, it keeps them all.
 //! - If some assets are `AppImage` files and some are archive files, it drops the archive files.
 //!   An `AppImage` file holds everything the program needs to run, while an archive is often a
 //!   bundle of the program and its support files, and `ubi` only installs the program from it
 //!   unless you call [`UbiBuilder::extract_all`].
 //!
 //! Finally, if there are still multiple assets left, it sorts them by file name and picks the first
-//! one. The sorting is done to make sure it always picks the same one every time it's run .
+//! one. The sorting is done to make sure it always picks the same one every time it's run.
 //!
 //! ## How `ubi` Finds the Right Executable in an Archive File
 //!
