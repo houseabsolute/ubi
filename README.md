@@ -49,12 +49,11 @@ installs it into `/usr/local/bin`.
 
 The bootstrap script supports several environment variables as parameters.
 
-| Variable       | Description                                                                                                                                                                                                                                                                                               |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TARGET`       | The directory in which to install `ubi`. Defaults to `$HOME/bin` for non-root users and `/usr/local/bin` for root.                                                                                                                                                                                        |
-| `TAG`          | The `ubi` version tag to download. Defaults to the latest release.                                                                                                                                                                                                                                        |
-| `FILENAME`     | The name of the [release file asset](https://github.com/houseabsolute/ubi/releases) to download. This skips the platform detection and just downloads the file with this name. Use this if the bootstrap script fails to detect your platform (but please consider submitting a PR to fix the detection). |
-| `GITHUB_TOKEN` | The GitHub API token to use when downloading releases. This is only necessary for private repos or if you are hitting the GitHub API anonymous usage limits. Hitting these limits is mostly likely to happen when you're running the bootstrap script repeatedly in CI.                                   |
+| Variable   | Description                                                                                                                                                                                                                                                                                               |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TARGET`   | The directory in which to install `ubi`. Defaults to `$HOME/bin` for non-root users and `/usr/local/bin` for root.                                                                                                                                                                                        |
+| `TAG`      | The `ubi` version tag to download. Defaults to the latest release.                                                                                                                                                                                                                                        |
+| `FILENAME` | The name of the [release file asset](https://github.com/houseabsolute/ubi/releases) to download. This skips the platform detection and just downloads the file with this name. Use this if the bootstrap script fails to detect your platform (but please consider submitting a PR to fix the detection). |
 
 To set these variables, you can either set them in the environment before running the script, or you
 can set them on the command line. Note that you need to set them on the _right_ side of the pipe.
@@ -65,10 +64,6 @@ curl --silent --location \
     https://raw.githubusercontent.com/houseabsolute/ubi/master/bootstrap/bootstrap-ubi.sh |
     TAG=v0.0.15 sh
 ```
-
-**Note for GitHub Enterprise:** If you are running this script from an Action in a GitHub Enterprise
-installation, the `GITHUB_TOKEN` environment variable will be for that GH Enterprise setup. You will
-need to create a separate token for github.com, and explicitly pass that as your `GITHUB_TOKEN`.
 
 ### Windows
 
@@ -371,8 +366,6 @@ var, and in that case the rate limits are per repository.
     curl --silent --location \
         https://raw.githubusercontent.com/houseabsolute/ubi/master/bootstrap/bootstrap-ubi.sh |
         sh
-  env:
-    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 - name: Install tools with UBI
   shell: bash
@@ -384,6 +377,11 @@ var, and in that case the rate limits are per repository.
 
 Similarly, the GitLab CI system sets a `CI_JOB_TOKEN` for all jobs. Make sure this environment
 variable is set when you use `ubi` to install something from GitLab in CI.
+
+**Note for GitHub Enterprise Server:** If you are running `ubi` from an Action in a GitHub
+Enterprise Server installation, `secrets.GITHUB_TOKEN` is a token for that server. To install
+releases from github.com, you will need to create a separate token for github.com and pass that as
+your `GITHUB_TOKEN`.
 
 If you only run `ubi` on one platform, you can avoid hitting the GitHub or GitLab API entirely by
 using the `--url` parameter. But if you run on multiple platforms this can be tedious to maintain
