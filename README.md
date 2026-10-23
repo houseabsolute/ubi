@@ -458,9 +458,12 @@ mise exec -- just shell
 mise exec -- just rebuild
 ```
 
-The `test` and `shell` recipes pass your `github.ubiTestingToken`, `gitlab.ubiTestingToken`, and
-`codeberg.ubiTestingToken` git config values into the container as `GITHUB_TOKEN`, `GITLAB_TOKEN`,
-and `CODEBERG_TOKEN`, so that the tests which hit those forges' APIs aren't rate limited.
+The `test`, `shell`, and `lint` recipes pass your `github.ubiTestingToken`,
+`gitlab.ubiTestingToken`, and `codeberg.ubiTestingToken` git config values into the container as
+`GITHUB_TOKEN`, `GITLAB_TOKEN`, and `CODEBERG_TOKEN`. The tests that hit those forges' APIs need
+them so they aren't rate limited, and zizmor, one of the linters, needs the GitHub token for its
+online audits. If one of these git config values isn't set, the recipes use the environment variable
+with the same name from your shell instead.
 
 ## Linting and Tidying this Code
 
