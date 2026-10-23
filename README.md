@@ -42,8 +42,10 @@ curl --silent --location \
     sh
 ```
 
-If you run this as a non-root user, it will install `ubi` into `$HOME/bin`. If run as root it
-installs it into `/usr/local/bin`.
+If you run this as a non-root user, it will install `ubi` into `$HOME/bin`. If run as root, it
+installs it into `/usr/local/bin`. The script does not create the install directory, so it must
+already exist. If it doesn't, the script exits with an error. To create `$HOME/bin`, run
+`mkdir -p "$HOME/bin"`.
 
 #### Environment Variable Parameters
 
@@ -51,7 +53,7 @@ The bootstrap script supports several environment variables as parameters.
 
 | Variable   | Description                                                                                                                                                                                                                                                                                               |
 | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TARGET`   | The directory in which to install `ubi`. Defaults to `$HOME/bin` for non-root users and `/usr/local/bin` for root.                                                                                                                                                                                        |
+| `TARGET`   | The directory in which to install `ubi`. Defaults to `$HOME/bin` for non-root users and `/usr/local/bin` for root. This directory must already exist.                                                                                                                                                     |
 | `TAG`      | The `ubi` version tag to download. Defaults to the latest release.                                                                                                                                                                                                                                        |
 | `FILENAME` | The name of the [release file asset](https://github.com/houseabsolute/ubi/releases) to download. This skips the platform detection and just downloads the file with this name. Use this if the bootstrap script fails to detect your platform (but please consider submitting a PR to fix the detection). |
 
@@ -363,6 +365,7 @@ var, and in that case the rate limits are per repository.
 - name: Install UBI
   shell: bash
   run: |
+    mkdir -p "$HOME/bin"
     curl --silent --location \
         https://raw.githubusercontent.com/houseabsolute/ubi/master/bootstrap/bootstrap-ubi.sh |
         sh
