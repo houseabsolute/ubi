@@ -185,10 +185,15 @@
 //! platforms or release names in their executables. Using
 //! [`houseabsolute/precious`](https://github.com/houseabsolute/precious) as an example again, it
 //! will match a file named `precious-linux-amd64` or `precious-v1.2.3`. In this case, it will
-//! _rename_ the extracted file to `precious`. On Unix-like systems, these partial matches will only
-//! be considered if the file's mode includes an executable bit. On Windows, it looks for a partial
-//! match that is a `.bat`, `.cmd`, `.exe`, or `.vbs` file, and the extracted file will be renamed
-//! to `precious` plus that extension, like `precious.exe`.
+//! _rename_ the extracted file to `precious`. On Unix-like systems, if the archive is a tarball,
+//! these partial matches will only be considered if the file's mode includes an executable bit. Zip
+//! and 7z files don't reliably record whether a file is executable, so for those it guesses from
+//! the name. It skips a partial match with an extension that isn't for a program, like
+//! `precious.md`, `precious.toml`, or `precious.1.gz`, since that's most likely a doc or config
+//! file. It also prefers a partial match with no extension over one with an extension like `.bash`,
+//! which might be a shell completion file. On Windows, it looks for a partial match that is a
+//! `.bat`, `.cmd`, `.exe`, or `.vbs` file, and the extracted file will be renamed to `precious`
+//! plus that extension, like `precious.exe`.
 //!
 //! On Windows, if more than one file matches, it picks the `.exe` file first, then `.bat`, `.cmd`,
 //! and `.vbs`, in that order. That's because the other files are often launchers for the `.exe`.
