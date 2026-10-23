@@ -302,8 +302,8 @@ one. The sorting is done to make sure it always picks the same one every time it
 
 ## How `ubi` Finds the Right Executable in an Archive File
 
-If the selected release artifact is an archive file (a tarball or zip file), then `ubi` will look
-inside the archive to find the right executable.
+If the selected release artifact is an archive file (a tarball, zip, or 7z file), then `ubi` will
+look inside the archive to find the right executable.
 
 It first tries to find a file matching the exact name of the project (plus an extension on Windows).
 So for example, if you're installing

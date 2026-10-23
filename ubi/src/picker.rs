@@ -53,7 +53,7 @@ impl<'a> AssetPicker<'a> {
         let mut assets = self.filter_by_extension(assets);
         if assets.is_empty() {
             let filter = if self.archive_only {
-                "for archive files (tarball or zip)"
+                "for archive files (tarball, zip, or 7z)"
             } else {
                 "for valid extensions"
             };
@@ -1458,7 +1458,7 @@ mod test {
         &["project-Linux-x86_64-gnu.gz", "project-Linux-x86-64-gnu.bz", "project-Linux-x86-64-gnu"],
         None,
         None,
-        "could not find a release asset after filtering for archive files (tarball or zip) from"
+        "could not find a release asset after filtering for archive files (tarball, zip, or 7z) from"
     )]
     #[case::x86_64_unknown_linux_musl_does_not_pick_exe_files(
         "x86_64-unknown-linux-musl",
