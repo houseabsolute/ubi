@@ -95,8 +95,8 @@
 //! - `.7z`
 //! - `.AppImage` (Linux only)
 //! - `.bat` (Windows only)
-//! - `.bz`
 //! - `.bz2`
+//! - `.bz`
 //! - `.exe` (Windows only)
 //! - `.gz`
 //! - `.jar`
@@ -104,16 +104,19 @@
 //! - `.py`
 //! - `.pyz`
 //! - `.sh`
-//! - `.tar`
-//! - `.tar.bz`
 //! - `.tar.bz2`
+//! - `.tar.bz`
 //! - `.tar.gz`
 //! - `.tar.xz`
+//! - `.tar.zst`
+//! - `.tar`
 //! - `.tbz`
 //! - `.tgz`
 //! - `.txz`
+//! - `.tzst`
 //! - `.xz`
 //! - `.zip`
+//! - `.zst`
 //! - No extension
 //!
 //! It tries to be careful about what constitutes an extension. It's common for release filenames to

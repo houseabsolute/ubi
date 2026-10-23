@@ -476,15 +476,52 @@ mod test {
     #[case::readme("../README.md")]
     #[case::crate_docs("src/lib.rs")]
     fn docs_list_every_preserved_extension(#[case] path: &str) -> Result<()> {
-        let mut exts = Extension::iter()
+        let exts = Extension::iter()
             .filter(Extension::should_preserve_extension_on_install)
             .map(|e| format!("`{}`", e.extension()))
             .collect::<Vec<_>>();
-        exts.sort_by_key(|e| e.to_lowercase());
-        // The blank lines make sure the docs don't list an extension before or after these ones.
+        assert_docs_contain_list(path, exts, "")
+    }
+
+    // The README and the crate docs list every extension a release asset can have, with a note on
+    // the ones that only work on one OS. This makes sure those lists change when the code does.
+    #[rstest]
+    #[case::readme("../README.md")]
+    #[case::crate_docs("src/lib.rs")]
+    fn docs_list_every_release_asset_extension(#[case] path: &str) -> Result<()> {
+        let platforms = [
+            ("FreeBSD", "x86_64-unknown-freebsd"),
+            ("Linux", "x86_64-unknown-linux-gnu"),
+            ("macOS", "aarch64-apple-darwin"),
+            ("Windows", "x86_64-pc-windows-msvc"),
+        ];
+        let exts = Extension::iter()
+            .filter(Extension::can_be_release_asset)
+            .map(|e| {
+                let oses = platforms
+                    .iter()
+                    .filter(|(_, p)| e.matches_platform(Platform::find(p).unwrap()))
+                    .map(|(os, _)| *os)
+                    .collect::<Vec<_>>();
+                // The docs can only say an extension works everywhere or on one OS. If that
+                // changes, the docs need a new way to say which OSes it works on.
+                let only = match oses.as_slice() {
+                    [os] => format!(" ({os} only)"),
+                    o if o.len() == platforms.len() => String::new(),
+                    o => panic!("{} matches some but not all OSes: {o:?}", e.extension()),
+                };
+                format!("`{}`{only}", e.extension())
+            })
+            .collect::<Vec<_>>();
+        assert_docs_contain_list(path, exts, "\n- No extension")
+    }
+
+    fn assert_docs_contain_list(path: &str, mut items: Vec<String>, after: &str) -> Result<()> {
+        items.sort_by_key(|e| e.to_lowercase());
+        // The blank lines make sure the docs don't list an item before or after these ones.
         let expect = format!(
-            "\n\n{}\n\n",
-            exts.iter().map(|e| format!("- {e}")).join("\n")
+            "\n\n{}{after}\n\n",
+            items.iter().map(|e| format!("- {e}")).join("\n")
         );
 
         let mut path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
