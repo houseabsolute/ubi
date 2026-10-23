@@ -469,4 +469,39 @@ mod test {
 
         Ok(())
     }
+
+    // The README and the crate docs list every extension we keep on install. This makes sure those
+    // lists change when the code does.
+    #[rstest]
+    #[case::readme("../README.md")]
+    #[case::crate_docs("src/lib.rs")]
+    fn docs_list_every_preserved_extension(#[case] path: &str) -> Result<()> {
+        let mut exts = Extension::iter()
+            .filter(Extension::should_preserve_extension_on_install)
+            .map(|e| format!("`{}`", e.extension()))
+            .collect::<Vec<_>>();
+        exts.sort_by_key(|e| e.to_lowercase());
+        // The blank lines make sure the docs don't list an extension before or after these ones.
+        let expect = format!(
+            "\n\n{}\n\n",
+            exts.iter().map(|e| format!("- {e}")).join("\n")
+        );
+
+        let mut path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        // The published crate has its own copy of the workspace README instead of a parent dir.
+        if !path.exists() {
+            path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path.file_name().unwrap());
+        }
+        let docs = std::fs::read_to_string(&path)?
+            .lines()
+            .map(|l| l.trim_start_matches("//!").trim())
+            .join("\n");
+        assert!(
+            docs.contains(&expect),
+            "{} should contain this list: {expect}",
+            path.display(),
+        );
+
+        Ok(())
+    }
 }

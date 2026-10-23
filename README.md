@@ -171,14 +171,39 @@ didn't. This is the same whether the release is an archive file, a compressed ex
 executable. So if a tarball for `houseabsolute/precious` contains `precious-linux-amd64`, it is
 installed as `precious`.
 
-If the file has an extension for an executable or script, like `.exe`, `.bat`, `.jar`, `.py`, `.sh`,
-or `.AppImage`, that extension is kept, so a file named `tool-linux.py` from a project named `tool`
-is installed as `tool.py`. This only applies to bare files and files in an archive. For a compressed
-file like `tool-linux.py.gz`, `ubi` only looks at the `.gz` extension, so it is installed as `tool`.
-On Windows, if there is no extension to keep, `.exe` is added, unless the name already ends in
-`.bat`, `.cmd`, `.exe`, or `.vbs`. If the name already ends in an extension that is kept and `ubi`
-adds a different one, the new extension replaces the old one. For example, `--exe tool.exe` with a
-file named `tool.bat` installs `tool.bat`.
+If the file has one of these extensions for an executable or script, that extension is kept:
+
+- `.AppImage`
+- `.bash`
+- `.bat`
+- `.cjs`
+- `.cmd`
+- `.exe`
+- `.fish`
+- `.jar`
+- `.js`
+- `.ksh`
+- `.lua`
+- `.mjs`
+- `.phar`
+- `.php`
+- `.pl`
+- `.ps1`
+- `.py`
+- `.pyz`
+- `.rb`
+- `.sh`
+- `.tcl`
+- `.vbs`
+- `.zsh`
+
+For example, a file named `tool-linux.py` from a project named `tool` is installed as `tool.py`.
+This only applies to bare files and files in an archive. For a compressed file like
+`tool-linux.py.gz`, `ubi` only looks at the `.gz` extension, so it is installed as `tool`. On
+Windows, if there is no extension to keep, `.exe` is added, unless the name already ends in `.bat`,
+`.cmd`, `.exe`, or `.vbs`. If the name already ends in one of the extensions above and `ubi` adds a
+different one, the new extension replaces the old one. For example, `--exe tool.exe` with a file
+named `tool.bat` installs `tool.bat`.
 
 Using the project name instead of the file's own name makes sense because many projects put the
 version or platform in their file names. For example, `rust-analyzer` provides releases as
