@@ -541,4 +541,5 @@ you have staged.
 This all works from a `git worktree` as well as from the main checkout. In a worktree, the `.git`
 entry is a file pointing at a git dir outside the workspace, so the `Justfile` bind-mounts the main
 repo's git dir into the container at the same path it has on the host. Without this, git commands
-inside the container - including the ones `ubi` runs to find staged or modified files - would fail.
+inside the container would fail, including the ones `precious` runs to find staged or modified files
+for `just lint` and `just tidy`.
