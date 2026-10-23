@@ -89,11 +89,13 @@ fn cmd() -> Command {
                 .long("exe")
                 .short('e')
                 .help(concat!(
-                    "The name of the file to look for in an archive file, or the name of the downloadable",
-                    " file excluding its extension, e.g. `ubi.gz`. By default this is the same as the",
-                    " project name, so for houseabsolute/precious we look for `precious` or",
+                    "The name of the executable to look for in an archive file. By default this is the",
+                    " same as the project name, so for houseabsolute/precious we look for `precious` or",
                     " `precious.exe`. When running on Windows the `.exe` suffix will be added, as needed.",
-                    " You cannot pass this when `--extract-all` is passed.",
+                    " Unless you pass `--rename-exe`, this is also the name the executable is installed",
+                    " as, including when the release file is a bare or compressed executable. This does",
+                    " not change which release file is downloaded. You cannot pass this when",
+                    " `--extract-all` is passed.",
                 )),
             "UBI_EXE",
         ))

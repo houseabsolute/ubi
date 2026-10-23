@@ -146,6 +146,10 @@ impl<'a> UbiBuilder<'a> {
     /// the project name, so for `houseabsolute/precious` we look for `precious` or
     /// `precious.exe`. When running on Windows the ".exe" suffix will be added as needed.
     ///
+    /// Unless you call [`Self::rename_exe_to`], this is also the name the executable is installed
+    /// as, including when the release file is a bare or compressed executable. This does not
+    /// change which release file is downloaded.
+    ///
     /// You cannot call `extract_all` if you set this.
     #[must_use]
     pub fn exe(mut self, exe: &'a str) -> Self {
