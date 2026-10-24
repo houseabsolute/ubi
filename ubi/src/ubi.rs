@@ -86,18 +86,19 @@ impl<'a> Ubi<'a> {
         }
     }
 
-    /// Install the binary. This will download the appropriate release asset from GitHub and unpack
-    /// it. It will look for an executable (based on the name of the project or the explicitly set
-    /// executable name) in the unpacked archive and write it to the install directory. It will also
-    /// set the executable bit on the installed binary on platforms where this is necessary.
+    /// Install the binary. This will download the appropriate release asset from the forge site and
+    /// unpack it. It will look for an executable (based on the name of the project or the
+    /// explicitly set executable name) in the unpacked archive and write it to the install
+    /// directory. It will also set the executable bit on the installed binary on platforms where
+    /// this is necessary.
     ///
     /// # Errors
     ///
     /// There are a number of cases where an error can be returned:
     ///
-    /// * Network errors on requests to the forge site (GitHub, GitLab, etc.).
-    /// * You've reached the API limits for the forge site (try setting the appropriate token env var
-    ///   to increase these).
+    /// * Network errors on requests to the forge site (GitHub, GitLab, or Forgejo).
+    /// * You've reached the API limits for the forge site (try setting the appropriate token env
+    ///   var to increase these).
     /// * Unable to find the requested project.
     /// * Unable to find a match for the platform on which the code is running.
     /// * Unable to unpack/uncompress the downloaded release file.

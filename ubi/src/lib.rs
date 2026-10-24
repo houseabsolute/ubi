@@ -1,7 +1,9 @@
-//! A library for downloading and installing pre-built binaries from GitHub.
+//! A library for downloading and installing pre-built binaries from GitHub, GitLab, or Forgejo
+//! releases.
 //!
 //! UBI stands for "Universal Binary Installer". It downloads and installs pre-built binaries from
-//! GitHub releases. It is designed to be used in shell scripts and other automation.
+//! GitHub, GitLab, or Forgejo releases. It is designed to be used in shell scripts and other
+//! automation.
 //!
 //! This project also ships a CLI tool named `ubi`. See [the project's GitHub
 //! repo](https://github.com/houseabsolute/ubi) for more details on installing and using this tool.

@@ -1,6 +1,6 @@
 # The Universal Binary Installer Library and CLI Tool
 
-When I say "universal", I mean it downloads binaries from GitHub or GitLab releases.
+When I say "universal", I mean it downloads binaries from GitHub, GitLab, or Forgejo releases.
 
 When I say "binary", I mean it handles single-file executables like those created by most Go and
 Rust projects.
@@ -418,9 +418,9 @@ Enterprise Server installation, `secrets.GITHUB_TOKEN` is a token for that serve
 releases from github.com, you will need to create a separate token for github.com and pass that as
 your `GITHUB_TOKEN`.
 
-If you only run `ubi` on one platform, you can avoid hitting the GitHub or GitLab API entirely by
-using the `--url` parameter. But if you run on multiple platforms this can be tedious to maintain
-and it largely defeats the purpose of using `ubi`.
+If you only run `ubi` on one platform, you can avoid hitting the forge site's API entirely by using
+the `--url` parameter. But if you run on multiple platforms this can be tedious to maintain and it
+largely defeats the purpose of using `ubi`.
 
 If you are downloading executables from repos you don't control _and_ you don't use the `--url`
 parameter, then you should use the `--tag` parameter to specify the released version you want to
