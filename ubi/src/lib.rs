@@ -11,12 +11,13 @@
 //! The main entry point for programmatic use is the [`UbiBuilder`] struct. Here is an example of its
 //! usage:
 //!
-//! ```ignore
+//! ```no_run
 //! use ubi::UbiBuilder;
 //!
-//! #[tokio::main]
+//! // Any tokio runtime works. This one just doesn't need tokio's `rt-multi-thread` feature.
+//! #[tokio::main(flavor = "current_thread")]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let ubi = UbiBuilder::new()
+//!     let mut ubi = UbiBuilder::new()
 //!         .project("houseabsolute/precious")
 //!         .install_dir("/usr/local/bin")
 //!         .build()?;
