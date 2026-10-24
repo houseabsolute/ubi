@@ -386,6 +386,9 @@ First, there are forge site API rate limits. See the
 [GitHub API rate limits documentation](https://docs.github.com/en/rest/overview/resources-in-the-rest-api#rate-limiting)
 and
 [GitLab API rate limits documentation](https://docs.gitlab.com/ee/user/gitlab_com/index.html#gitlabcom-specific-rate-limits).
+Forgejo has no standard limit, since each server, like Codeberg, sets its own. Codeberg appears to
+limit requests without a token more strictly, so setting `CODEBERG_TOKEN` or `FORGEJO_TOKEN` may
+help if you hit a limit.
 
 The GitHub limit can be as low as 60 requests per hour per IP when not providing a `GITHUB_TOKEN`,
 so you will almost certainly want to provide this if you are getting releases from GitHub.
