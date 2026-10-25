@@ -1,4 +1,4 @@
-use std::{borrow::Cow, path::Path};
+use std::{borrow::Cow, collections::HashSet, path::Path};
 
 use crate::{
     arch::{
@@ -347,7 +347,8 @@ impl<'a> AssetPicker<'a> {
         let filtered = self.maybe_filter_for_macos_arm(matches);
         let filtered = self.maybe_filter_for_64_bit_arch(filtered);
         let filtered = maybe_filter_out_microarch_levels(filtered);
-        let mut filtered = maybe_prefer_appimages_over_archives(filtered);
+        let filtered = maybe_prefer_appimages_over_archives(filtered);
+        let mut filtered = maybe_prefer_tarballs(filtered);
 
         if filtered.len() == 1 {
             debug!("only found one candidate asset after filtering");
@@ -626,6 +627,58 @@ fn maybe_prefer_appimages_over_archives(matches: Vec<Asset>) -> Vec<Asset> {
         archives.iter().map(|(a, _)| a.name.as_str()).join(",")
     );
     others.into_iter().map(|(a, _)| a).collect()
+}
+
+// Zip and 7z files don't reliably record whether a file is executable, and the installer uses that
+// to find the right file in a tarball, so a tarball is the safer pick among archive formats. This
+// only applies when every asset left is an archive, so it never changes whether we pick an archive
+// or a bare executable. We only drop a zip or 7z file when there's a tarball with the same name
+// apart from the extension, since that's the same build in another format. A tarball with another
+// name may be something else entirely, like debug symbols or a CLI that ships next to an app.
+fn maybe_prefer_tarballs(matches: Vec<Asset>) -> Vec<Asset> {
+    let extensions = matches
+        .iter()
+        .map(|a| Extension::from_path(Path::new(&a.name)).ok().flatten())
+        .collect::<Vec<_>>();
+    if !extensions
+        .iter()
+        .all(|e| e.as_ref().is_some_and(Extension::is_archive))
+    {
+        return matches;
+    }
+
+    let tarball_stems = matches
+        .iter()
+        .zip(&extensions)
+        .filter_map(|(a, e)| {
+            e.as_ref()
+                .filter(|e| e.is_tarball())
+                .map(|e| name_without_extension(&a.name, e).to_lowercase())
+        })
+        .collect::<HashSet<_>>();
+    let (dropped, kept): (Vec<_>, Vec<_>) =
+        matches.into_iter().zip(extensions).partition(|(a, e)| {
+            e.as_ref().is_some_and(|e| {
+                !e.is_tarball()
+                    && tarball_stems.contains(&name_without_extension(&a.name, e).to_lowercase())
+            })
+        });
+    if !dropped.is_empty() {
+        debug!(
+            "dropping zip and 7z assets in favor of tarballs with the same name: {}",
+            dropped.iter().map(|(a, _)| a.name.as_str()).join(",")
+        );
+    }
+    kept.into_iter().map(|(a, _)| a).collect()
+}
+
+// `Extension::from_path` matched the extension at the end of the name without regard to case, and
+// extensions are ASCII, so we can almost always cut it off by its length. A few non-ASCII
+// characters turn into ASCII letters when lower cased, so the cut could land inside a character. We
+// keep the whole name then instead of panicking.
+fn name_without_extension<'a>(name: &'a str, ext: &Extension) -> &'a str {
+    name.get(..name.len() - ext.extension().len())
+        .unwrap_or(name)
 }
 
 #[cfg(test)]
@@ -1253,6 +1306,86 @@ mod test {
         None,
         0
     )]
+    // Zip and 7z files can lose the executable bit, so a tarball wins even when it sorts last.
+    #[case::prefer_tarball_over_7z(
+        "x86_64-unknown-linux-gnu",
+        &["project-Linux-x86_64.7z", "project-Linux-x86_64.tar.gz"],
+        None,
+        None,
+        1
+    )]
+    #[case::prefer_tarball_over_zip_and_7z(
+        "x86_64-unknown-linux-gnu",
+        &["project-Linux-x86_64.7z", "project-Linux-x86_64.zip", "project-Linux-x86_64.tar.xz"],
+        None,
+        None,
+        2
+    )]
+    // A tarball only beats a zip with the same name, since then they're the same build in two
+    // formats. These are from electron's v45.0.0 release, where the only tarball is debug symbols,
+    // and from VSCodium, where the tarball is a CLI and the zip is the app.
+    #[case::no_tarball_preference_for_a_different_build(
+        "x86_64-apple-darwin",
+        &[
+            "chromedriver-v45.0.0-darwin-x64.zip",
+            "electron-v45.0.0-darwin-x64-dsym.tar.xz",
+            "electron-v45.0.0-darwin-x64.zip",
+        ],
+        None,
+        None,
+        0
+    )]
+    #[case::no_tarball_preference_for_a_cli_tarball(
+        "aarch64-apple-darwin",
+        &[
+            "VSCodium-darwin-arm64-1.105.17075.zip",
+            "vscodium-cli-darwin-arm64-1.105.17075.tar.gz",
+        ],
+        None,
+        None,
+        0
+    )]
+    // Only the 7z with a matching tarball is dropped. The other one is still in the final sort.
+    #[case::drop_only_the_7z_with_a_matching_tarball(
+        "x86_64-unknown-linux-gnu",
+        &["a-Linux-x86_64.7z", "b-Linux-x86_64.7z", "b-Linux-x86_64.tar.gz"],
+        None,
+        None,
+        0
+    )]
+    #[case::prefer_a_short_tarball_extension(
+        "x86_64-unknown-linux-gnu",
+        &["project-Linux-x86_64.7z", "project-Linux-x86_64.tgz"],
+        None,
+        None,
+        1
+    )]
+    // Names that differ only in case are the same build. These are from ollama's releases, where
+    // the zip is the app and the tarball is the CLI.
+    #[case::prefer_tarball_whose_name_differs_in_case(
+        "x86_64-apple-darwin",
+        &["Ollama-darwin.zip", "ollama-darwin.tgz"],
+        None,
+        None,
+        1
+    )]
+    // An upper case extension is stripped like a lower case one when we compare names.
+    #[case::prefer_tarball_with_an_upper_case_extension(
+        "x86_64-unknown-linux-gnu",
+        &["project-Linux-x86_64.7z", "project-Linux-x86_64.TAR.GZ"],
+        None,
+        None,
+        1
+    )]
+    // The tarball preference only picks between archive formats. With a bare executable in the
+    // mix, the final sort by name decides, as it did before.
+    #[case::no_tarball_preference_with_a_bare_executable(
+        "x86_64-unknown-linux-gnu",
+        &["project-a-Linux-x86_64.7z", "project-b-Linux-x86_64", "project-c-Linux-x86_64.tar.gz"],
+        None,
+        None,
+        0
+    )]
     #[allow(non_snake_case)]
     fn pick_asset(
         #[case] platform_name: &str,
@@ -1372,6 +1505,15 @@ mod test {
     #[case::picks_tarball_over_appimage(
         "x86_64-unknown-linux-gnu",
         &["project-Linux-x86_64.AppImage", "project-Linux-x86_64.tar.gz"],
+        None,
+        None,
+        1
+    )]
+    // ".7z" sorts before ".tar.gz", so this catches a picker that only gets the zip cases above
+    // right because of the final sort by name.
+    #[case::picks_tarball_over_7z(
+        "x86_64-unknown-linux-gnu",
+        &["project-Linux-x86_64.7z", "project-Linux-x86_64.tar.gz"],
         None,
         None,
         1

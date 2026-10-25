@@ -2,6 +2,11 @@
 
 ## NEXT - TBD
 
+- When every asset left after filtering is an archive, and a zip or 7z file has a tarball with the
+  same name apart from the extension, `ubi` now drops the zip or 7z file in favor of the tarball.
+  Zip and 7z files don't reliably record whether a file is executable, which `ubi` uses to find the
+  right file in an archive. Before, it picked whichever name sorted first, so it could pick a 7z
+  file over a tarball.
 - When the download fails, `bootstrap-ubi.ps1` now stops with an error. Before, it carried on and
   could install an old `ubi.exe` left in `%TEMP%` by an earlier run. It also now cleans up the files
   it puts in `%TEMP%`.

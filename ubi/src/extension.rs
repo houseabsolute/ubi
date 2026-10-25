@@ -273,6 +273,51 @@ impl Extension {
         )
     }
 
+    pub(crate) fn is_tarball(&self) -> bool {
+        match self {
+            Extension::Tar
+            | Extension::TarBz
+            | Extension::TarBz2
+            | Extension::TarGz
+            | Extension::TarXz
+            | Extension::TarZst
+            | Extension::Tbz
+            | Extension::Tgz
+            | Extension::Txz
+            | Extension::Tzst => true,
+            Extension::AppImage
+            | Extension::Bash
+            | Extension::Bat
+            | Extension::Bz
+            | Extension::Bz2
+            | Extension::Cjs
+            | Extension::Cmd
+            | Extension::Exe
+            | Extension::Fish
+            | Extension::Gz
+            | Extension::Jar
+            | Extension::Js
+            | Extension::Ksh
+            | Extension::Lua
+            | Extension::Mjs
+            | Extension::Phar
+            | Extension::Php
+            | Extension::Pl
+            | Extension::Ps1
+            | Extension::Py
+            | Extension::Pyz
+            | Extension::Rb
+            | Extension::SevenZip
+            | Extension::Sh
+            | Extension::Tcl
+            | Extension::Vbs
+            | Extension::Xz
+            | Extension::Zip
+            | Extension::Zsh
+            | Extension::Zst => false,
+        }
+    }
+
     pub(crate) fn is_windows_only(&self) -> bool {
         matches!(
             self,

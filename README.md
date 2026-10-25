@@ -297,6 +297,11 @@ it attempts to pick the best one.
 - If some assets are AppImages and some are archive files, it drops the archive files. An AppImage
   holds everything the program needs to run, while an archive is often a bundle of the program and
   its support files, and `ubi` only installs the program from it unless you pass `--extract-all`.
+- If every asset left is an archive file, it drops each zip or 7z file that has a tarball with the
+  same name apart from the extension, like `project.zip` next to `project.tar.gz`. Zip and 7z files
+  don't reliably record whether a file is executable, and `ubi` uses that to find the right file in
+  a tarball, as described in the next section. A tarball with a different name is left alone, since
+  it may be a different build, like debug symbols.
 
 Finally, if there are still multiple assets left, it sorts them by file name and picks the first
 one. The sorting is done to make sure it always picks the same one every time it's run.
