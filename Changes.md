@@ -322,8 +322,8 @@
   "foo-macos-x86-64.tgz" on the macOS ARM platform. Implemented by !itochan (Kazunori Jo). GH #132.
 - Added support for Zstd compression with both standalone files and tarballs. Implemented by
   @alaviss. GH #134.
-- Fixed handling of the `--rename-exe-to` option. For some file types, like `.AppImage` files, this
-  would preserve the extension on the file even if the value passed to `--rename-exe-to` did _not_
+- Fixed handling of the `--rename-exe` option. For some file types, like `.AppImage` files, this
+  would preserve the extension on the file even if the value passed to `--rename-exe` did _not_
   include the extension. This contradicted the documentation, which said that the name was used as
   given. Reported by @pale3(Marko Rakamaric). GH #129.
 - Fixed regressions introduced in 0.7.0 by eliminating default features for `clap`, which made the
@@ -409,10 +409,10 @@
 - Fixed a bug where `ubi` where zip files containing a directory that matched the expected
   executable name caused `ubi` to extract the directory instead of the actual executable, resulting
   in a 0-length file. Based on a PR #89 from @fiadliel (Gary Coady). Fixes #88.
-- Added a new `UbiBuilder::rename_exe_to` method, along with a `--rename-exe-to` CLI flag. When this
-  is set, the installed executable will use the name given here, instead of the name that it has in
-  the downloaded file. This is useful for projects that do releases where the executable name
-  includes things like a version number of platform information. Based on discussion in #86.
+- Added a new `UbiBuilder::rename_exe_to` method, along with a `--rename-exe` CLI flag. When this is
+  set, the installed executable will use the name given here, instead of the name that it has in the
+  downloaded file. This is useful for projects that do releases where the executable name includes
+  things like a version number of platform information. Based on discussion in #86.
 - Added support for release artifacts with a `.pyz` extension. These are zip files containing Python
   code, and they can be directly executed. Based on PR #85 from @itochan (Kazunori Jo).
 - Added support for release artifacts with a `.AppImage` extension. These will only be picked when
@@ -445,10 +445,10 @@
   with a new `UbiBuilder::forge` method. Requested by @SangeloDev. GH #51.
 - When looking for macOS assets, `ubi` will now match against `macosx` in asset names, not just
   `macos` and `osx`. Implemented by @kattouf (Vasiliy Kattouf). GH #80.
-- Added a new `--api-url-base` CLI argument. This should allow you to use `ubi` with Enterprise
+- Added a new `--api-base-url` CLI argument. This should allow you to use `ubi` with Enterprise
   installations of GitHub and GitLab. Requested by @oalders (Olaf Alders). GH #69.
-- Renamed the `UbiBuilder::url_base` method to `api_base_url` and changed it to take a `&str`
-  instead of a `String`, which is consistent with all the other builder methods.
+- Renamed the `UbiBuilder::github_api_url_base` method to `api_base_url` and changed it to take a
+  `&str` instead of a `String`, which is consistent with all the other builder methods.
 
 ## 0.2.4 - 2024-11-24
 

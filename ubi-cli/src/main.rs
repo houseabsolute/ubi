@@ -282,7 +282,7 @@ fn env_arg(arg: Arg, name: &'static str) -> Arg {
 /// participates in `conflicts_with_all` checks regardless of its parsed boolean value. So for a
 /// boolean flag like `--extract-all`, attaching the env var for a falsy value (e.g.
 /// `UBI_EXTRACT_ALL=0`) would still make clap treat `--extract-all` as present and trigger
-/// conflicts with `--exe`/`--rename-exe-to`, even though the flag's parsed value is `false`. To
+/// conflicts with `--exe`/`--rename-exe`, even though the flag's parsed value is `false`. To
 /// avoid that, we don't attach the env var at all when its value is empty or falsy, which mirrors
 /// what `env_arg` already does for the empty case.
 ///
