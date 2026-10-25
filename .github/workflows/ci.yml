@@ -227,8 +227,9 @@ jobs:
     name: Publish GitHub release
     runs-on: ubuntu-24.04
     # Every target has to have packaged its archive before this can collect them, and waiting also
-    # means a version that cannot build on some platform never gets a release at all.
-    needs: test-matrix
+    # means a version that cannot build on some platform never gets a release at all. The other
+    # test jobs are here too, so a release never goes out while any of them is failing.
+    needs: [test-matrix, test-alpine, library-features]
     # The action checks the tag against its own `release-tag-regex` too. This is here so that a
     # push to a branch doesn't start a job that has nothing to do.
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
@@ -255,10 +256,11 @@ jobs:
   publish-crates:
     name: Publish to crates.io
     runs-on: ubuntu-24.04
-    # This only runs once every target has built, and been tested where the matrix runs tests, so a
-    # release that cannot build never reaches crates.io. The `if` lets through any tag that starts
-    # with "v", so a step below checks that the tag is the "v1.2.3" one that cargo-release pushes.
-    needs: test-matrix
+    # This only runs once every target has built, and been tested where the matrix runs tests, and
+    # the other test jobs in this workflow have passed, so a release that these tests show is broken
+    # never reaches crates.io. The `if` lets through any tag that starts with "v", so a step below
+    # checks that the tag is the "v1.2.3" one that cargo-release pushes.
+    needs: [test-matrix, test-alpine, library-features]
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     permissions:
       # Naming any permission at all sets every other one to "none", so the checkout step needs
