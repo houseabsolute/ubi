@@ -7,8 +7,10 @@
 # which would hand the testing tokens to every recipe, including `release`, where cargo-release
 # talks to GitHub as the user and should use the user's own credentials.
 #
-# Passing them through the environment rather than on the command line also keeps them out of `ps`
-# output.
+# Inside the container, passing them through the environment rather than on the command line keeps
+# them out of `ps` output. This doesn't hold on the host. The Dev Container CLI passes each
+# remoteEnv value to `docker exec` as a `-e NAME=value` argument, so the tokens show up in the
+# host's `ps` output while a command runs.
 #
 # This runs in two places. On the host, it wraps `devcontainer exec` and exports each token as
 # UBI_FORWARDED_<NAME>, which devcontainer.json's remoteEnv forwards into the container. Inside the
