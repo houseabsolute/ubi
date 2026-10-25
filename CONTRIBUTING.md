@@ -1,7 +1,8 @@
 # Contributing
 
-Thank you for your interest in contributing to this project. This file contains instructions that
-will help you work with the source code.
+Thank you for your interest in contributing to this project. Instructions for working with the
+source code are in the README, starting with the
+[Developing with `just`](README.md#developing-with-just) section.
 
 Please note that if you have any questions or difficulties, you can reach the maintainer through
 GitHub Issues. Filing an issue is the preferred method for reporting bugs or issues with the
