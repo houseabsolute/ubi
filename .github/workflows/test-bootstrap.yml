@@ -57,7 +57,7 @@ jobs:
           #   script: bootstrap-ubi.sh
         tag:
           - ""
-          # This tag has a two-digit patch version, which used to break the version parsing in the
+          # `v0.0.x` and `v0.1.x` tags with a patch version used to break the version parsing in the
           # bootstrap script. See https://github.com/houseabsolute/ubi/issues/152.
           - v0.0.15
           - v0.1.1

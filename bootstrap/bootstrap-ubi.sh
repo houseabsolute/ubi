@@ -79,9 +79,10 @@ fi
 OLD_FILE_NAMING=""
 V0_0_PATCH=""
 if [ -n "$TAG" ]; then
-    # Note that we cannot use `read` to split the tag on dots here. With a tag like `v0.0.15`,
-    # `read -r MAJOR MINOR` assigns the entire rest of the tag, `0.15`, to `$MINOR`, which is not a
-    # number. Comparing that with `-lt` is a fatal error under some shells, notably busybox `sh`.
+    # Note that we cannot use `read` to split the tag on dots here. With a tag like `v0.1.1`,
+    # `read -r MAJOR MINOR` assigns the entire rest of the tag, `1.1`, to `$MINOR`, which is not a
+    # number. Comparing that with `-lt` prints an error and the comparison fails, so the script
+    # would pick the wrong file name.
     MAJOR="${TAG%%.*}"
     MINOR_AND_REST="${TAG#*.}"
     MINOR="${MINOR_AND_REST%%.*}"

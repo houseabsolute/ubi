@@ -245,10 +245,11 @@
   to start on any machine that did not have that Homebrew package installed. `liblzma` is now
   compiled from source and linked statically on all platforms. Reported by @examosa (Jules Amonith).
   GH #151.
-- Fixed the `bootstrap-ubi.sh` script's handling of the `TAG` env var. A tag with a multi-digit
-  patch version, like `v0.0.15`, caused the script's version comparison to fail. Under busybox `sh`
-  this printed a `bad number` error, and on all shells it made the script download the wrong
-  filename and fail with a 404. Reported by @BatmanAoD (Kyle J Strand). GH #152.
+- Fixed the `bootstrap-ubi.sh` script's handling of the `TAG` env var. Any `v0` tag with a patch
+  version, like `v0.1.1` or `v0.0.15`, made the script's version comparison fail. The shell printed
+  an error, like `bad number` under busybox `sh`. For `v0.0.x` and `v0.1.x` tags, the script then
+  downloaded the wrong filename and failed with a 404 on most platforms. Reported by @BatmanAoD
+  (Kyle J Strand). GH #152.
 - Upgraded `zip` from 3.x to 8.x. The old `< 4.0.0` pin existed because `zip` 4 conflicted with
   `xz2` over `lzma-sys`, but modern `zip` does not depend on `lzma-sys` at all. This also removes
   the last C implementation of bzip2 from the dependency tree: `zip` 3 pinned `bzip2` 0.5, which
