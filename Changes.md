@@ -320,24 +320,24 @@
 
 - Changed macOS on ARM artifact name matching to look for "arm", not just "arm64", _before_ looking
   for 64-bit names. This means that `ubi` will pick something like "foo-macos-arm.tgz" over
-  "foo-macos-x86-64.tgz" on the macOS ARM platform. Implemented by !itochan (Kazunori Jo). GH #132.
+  "foo-macos-x86-64.tgz" on the macOS ARM platform. Implemented by @itochan (Kazunori Jo). GH #132.
 - Added support for Zstd compression with both standalone files and tarballs. Implemented by
   @alaviss. GH #134.
 - Fixed handling of the `--rename-exe` option. For some file types, like `.AppImage` files, this
   would preserve the extension on the file even if the value passed to `--rename-exe` did _not_
   include the extension. This contradicted the documentation, which said that the name was used as
-  given. Reported by @pale3(Marko Rakamaric). GH #129.
+  given. Reported by @pale3 (Marko Rakamaric). GH #129.
 - Fixed regressions introduced in 0.7.0 by eliminating default features for `clap`, which made the
   CLI experience generally worse.
 
 ## 0.7.3 - 2025-07-27
 
-- Added support for 7-Zip archives (`.7z`). Based on PR #115130 from @yjoer (Yeoh Joer).
+- Added support for 7-Zip archives (`.7z`). Based on PR #130 from @yjoer (Yeoh Joer).
 - Added support for projects on GitLab with more than one slash in the path name, like
   https://gitlab.com/gitlab-com/gl-infra/terra-transformer. GitLab allows for more path components
   in project names, unlike GitHub. Based on PR #115 from @suprememoocow (Andrew Newdigate).
 - Added support for release artifacts with `.sh` and `.py` extension. Based on PR #127 from
-  @Finkregh (Oluf Lorenzen ).
+  @Finkregh (Oluf Lorenzen).
 
 ## 0.7.2 - 2025-06-19
 
@@ -417,7 +417,7 @@
 - Added support for release artifacts with a `.pyz` extension. These are zip files containing Python
   code, and they can be directly executed. Based on PR #85 from @itochan (Kazunori Jo).
 - Added support for release artifacts with a `.AppImage` extension. These will only be picked when
-  running Linux. Requested by @saulh (Saul Reynolds-Haertle). GH #86.
+  running Linux. Requested by @saulrh (Saul Reynolds-Haertle). GH #86.
 - Fixed a bug where `ubi` would consider an asset with `.exe` extension on non-Windows platforms. In
   practice, this would probably only have been an issue for projects with exactly one release
   artifact, where that artifact had a `.exe` extension.
@@ -475,7 +475,7 @@
 - When running on Linux, `ubi` now checks to see if the platform is using `musl` and will prefer a
   release artifact with "musl" in the name. Previously, it would usually pick a glibc artifact if
   there were multiple artifacts that matched the platform OS and architecture, which would not work
-  on musl-based platforms like Alpine Linux. Reported by @Burner. GH #70.
+  on musl-based platforms like Alpine Linux. Reported by @BurnerWah. GH #70.
 - Fixed a bug in the handling of release artifact names with version numbers in them that look like
   extensions. This caused `ubi` to fail when trying to install `shfmt` 3.10.0, and probably many
   other tools. Reported by @jimeh (Jim Myhrberg). GH #67.
@@ -546,7 +546,7 @@
 ## 0.0.27 - 2023-08-19
 
 - The bootstrap script should handle more possible ARM processors correctly, including for the
-  Raspberry Pi. Reported by Olaf Alders. GH #42.
+  Raspberry Pi. Reported by Olaf Alders. GH #41.
 - On macOS ARM, ubi will now pick an x86-64 macOS binary if no ARM binary is available. Reported by
   Olaf Alders. GH #44.
 
