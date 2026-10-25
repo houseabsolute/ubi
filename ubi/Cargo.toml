@@ -53,6 +53,8 @@ rustls-tls = ["reqwest/rustls-no-provider", "dep:rustls"]
 native-tls = ["reqwest/native-tls"]
 ## enables the `native-tls-vendored` feature for the `reqwest` crate.
 native-tls-vendored = ["reqwest/native-tls-vendored"]
+## enables the `init_logger` function, which sets up logging to stderr with the `fern` crate, and
+## the `ColorChoice` enum that it takes.
 logging = ["dep:fern"]
 
 [dev-dependencies]

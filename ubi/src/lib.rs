@@ -205,7 +205,7 @@
 //!
 //! ## Features
 //!
-//! This crate offers several features to control the TLS dependency used by `reqwest`:
+//! This crate offers these features:
 //!
 #![doc = document_features::document_features!()]
 
@@ -414,6 +414,37 @@ mod color_choice_tests {
                 ColorChoice::Auto.use_color(),
                 is_terminal,
                 "Auto with NO_COLOR={no_color:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod feature_docs_tests {
+    // `document_features!()` silently skips any feature without a `##` comment in Cargo.toml, so
+    // this makes sure each feature we define shows up in the crate docs.
+    #[test]
+    fn docs_list_every_feature() {
+        let docs = document_features::document_features!();
+        let cargo_toml = include_str!("../Cargo.toml");
+        // This goes line by line, rather than splitting on "\n[features]\n", since Cargo.toml has
+        // CRLF line endings when it's checked out on Windows.
+        let features = cargo_toml
+            .lines()
+            .map(str::trim)
+            .skip_while(|l| *l != "[features]")
+            .skip(1)
+            .take_while(|l| !l.starts_with('['))
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .filter_map(|l| l.split_once('=').map(|(name, _)| name.trim()))
+            .filter(|name| *name != "default")
+            .collect::<Vec<_>>();
+        assert_ne!(features, [] as [&str; 0]);
+
+        for feature in features {
+            assert!(
+                docs.contains(&format!("**`{feature}`**")),
+                "the crate docs do not list the `{feature}` feature",
             );
         }
     }
