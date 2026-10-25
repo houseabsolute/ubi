@@ -255,8 +255,9 @@ jobs:
   publish-crates:
     name: Publish to crates.io
     runs-on: ubuntu-24.04
-    # This only runs for the "v1.2.3" tag that cargo-release pushes, and only once every target has
-    # built and tested, so a release that cannot build never reaches crates.io.
+    # This only runs once every target has built, and been tested where the matrix runs tests, so a
+    # release that cannot build never reaches crates.io. The `if` lets through any tag that starts
+    # with "v", so a step below checks that the tag is the "v1.2.3" one that cargo-release pushes.
     needs: test-matrix
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     permissions:
@@ -274,6 +275,22 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
+      # `cargo publish` publishes whatever version Cargo.toml has, whatever the tag is called. A
+      # stray tag like "vtest" on a commit with an unpublished version would publish it, and that
+      # can't be undone.
+      - name: Check that the tag matches the crate version
+        # This turns on pipefail, which the default shell doesn't, so a `cargo metadata` failure
+        # stops the step instead of leaving `version` empty.
+        shell: bash
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked |
+              jq -r '.packages[] | select(.name == "ubi-cli") | .version')
+          if [ -z "$version" ] || [ "$REF_NAME" != "v$version" ]; then
+              echo "The tag $REF_NAME does not match the crate version, $version." >&2
+              exit 1
+          fi
+        env:
+          REF_NAME: ${{ github.ref_name }}
       - name: Get a crates.io token
         uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
         id: auth
