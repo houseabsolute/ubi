@@ -70,16 +70,12 @@ fn precious_with_tag(td: TempDir, ubi: &Path) -> Result<()> {
         precious_bin.clone(),
     )?;
 
-    match run_command(precious_bin.as_ref(), &["--version"]) {
-        Ok((stdout, _)) => {
-            assert!(stdout.is_some(), "got stdout from precious");
-            assert!(
-                stdout.unwrap().contains("precious 0.7.2"),
-                "downloaded version 0.7.2"
-            );
-        }
-        Err(e) => return Err(e),
-    }
+    let (stdout, _) = run_command(precious_bin.as_ref(), &["--version"])?;
+    assert!(stdout.is_some(), "got stdout from precious");
+    assert!(
+        stdout.unwrap().contains("precious 0.7.2"),
+        "downloaded version 0.7.2"
+    );
 
     Ok(())
 }
@@ -159,16 +155,12 @@ fn precious_with_url(td: TempDir, ubi: &Path) -> Result<()> {
         make_exe_pathbuf(&["bin", "precious"]),
     )?;
 
-    match run_command(precious_bin.as_ref(), &["--version"]) {
-        Ok((stdout, _)) => {
-            assert!(stdout.is_some(), "got stdout from precious");
-            assert!(
-                stdout.unwrap().contains("precious 0.1.7"),
-                "downloaded version 0.1.7"
-            );
-        }
-        Err(e) => return Err(e),
-    }
+    let (stdout, _) = run_command(precious_bin.as_ref(), &["--version"])?;
+    assert!(stdout.is_some(), "got stdout from precious");
+    assert!(
+        stdout.unwrap().contains("precious 0.1.7"),
+        "downloaded version 0.1.7"
+    );
 
     Ok(())
 }
@@ -195,18 +187,14 @@ fn rust_analyzer(td: TempDir, ubi: &Path) -> Result<()> {
         rust_analyzer_bin.clone(),
     )?;
 
-    match run_command(rust_analyzer_bin.as_ref(), &["--help"]) {
-        Ok((stdout, _)) => {
-            assert!(stdout.is_some(), "got stdout from rust-analyzer");
-            assert!(
-                stdout
-                    .unwrap()
-                    .contains("LSP server for the Rust programming language"),
-                "got expected --help output"
-            );
-        }
-        Err(e) => return Err(e),
-    }
+    let (stdout, _) = run_command(rust_analyzer_bin.as_ref(), &["--help"])?;
+    assert!(stdout.is_some(), "got stdout from rust-analyzer");
+    assert!(
+        stdout
+            .unwrap()
+            .contains("LSP server for the Rust programming language"),
+        "got expected --help output"
+    );
 
     Ok(())
 }
@@ -222,16 +210,12 @@ fn golangci_lint(td: TempDir, ubi: &Path) -> Result<()> {
         golangci_lint_bin.clone(),
     )?;
 
-    match run_command(golangci_lint_bin.as_ref(), &["--version"]) {
-        Ok((stdout, _)) => {
-            assert!(stdout.is_some(), "got stdout from golangci-lint");
-            assert!(
-                stdout.unwrap().contains("golangci-lint has version"),
-                "got the expected stdout",
-            );
-        }
-        Err(e) => return Err(e),
-    }
+    let (stdout, _) = run_command(golangci_lint_bin.as_ref(), &["--version"])?;
+    assert!(stdout.is_some(), "got stdout from golangci-lint");
+    assert!(
+        stdout.unwrap().contains("golangci-lint has version"),
+        "got the expected stdout",
+    );
 
     Ok(())
 }
@@ -300,16 +284,12 @@ fn hx(td: TempDir, ubi: &Path) -> Result<()> {
         hx_bin.clone(),
     )?;
 
-    match run_command(hx_bin.as_ref(), &["--version"]) {
-        Ok((stdout, _)) => {
-            assert!(stdout.is_some(), "got stdout from hx");
-            assert!(
-                stdout.unwrap().contains("22.08.1"),
-                "got the expected stdout",
-            );
-        }
-        Err(e) => return Err(e),
-    }
+    let (stdout, _) = run_command(hx_bin.as_ref(), &["--version"])?;
+    assert!(stdout.is_some(), "got stdout from hx");
+    assert!(
+        stdout.unwrap().contains("22.08.1"),
+        "got the expected stdout",
+    );
 
     Ok(())
 }
@@ -328,16 +308,12 @@ fn prettycrontab(td: TempDir, ubi: &Path) -> Result<()> {
         prettycrontab_bin.clone(),
     )?;
 
-    match run_command(prettycrontab_bin.as_ref(), &["-version"]) {
-        Ok((stdout, _)) => {
-            assert!(stdout.is_some(), "got stdout from prettycrontab");
-            assert!(
-                stdout.unwrap().contains("v0.0.2"),
-                "got the expected stdout",
-            );
-        }
-        Err(e) => return Err(e),
-    }
+    let (stdout, _) = run_command(prettycrontab_bin.as_ref(), &["-version"])?;
+    assert!(stdout.is_some(), "got stdout from prettycrontab");
+    assert!(
+        stdout.unwrap().contains("v0.0.2"),
+        "got the expected stdout",
+    );
 
     Ok(())
 }
@@ -355,16 +331,12 @@ fn tstdin(td: TempDir, ubi: &Path) -> Result<()> {
         tstdin_bin.clone(),
     )?;
 
-    match run_command(tstdin_bin.as_ref(), &["-version"]) {
-        Ok((stdout, _)) => {
-            assert!(stdout.is_some(), "got stdout from tstdin");
-            assert!(
-                stdout.unwrap().contains("v0.2.3"),
-                "got the expected stdout",
-            );
-        }
-        Err(e) => return Err(e),
-    }
+    let (stdout, _) = run_command(tstdin_bin.as_ref(), &["-version"])?;
+    assert!(stdout.is_some(), "got stdout from tstdin");
+    assert!(
+        stdout.unwrap().contains("v0.2.3"),
+        "got the expected stdout",
+    );
 
     Ok(())
 }
@@ -388,29 +360,21 @@ fn delta(td: TempDir, ubi: &Path) -> Result<()> {
         delta_bin.clone(),
     )?;
 
-    match run_command(delta_bin.as_ref(), &["--version"]) {
-        Ok((stdout, _)) => {
-            assert!(stdout.is_some(), "got stdout from delta");
-            assert!(
-                stdout.unwrap().contains("delta 0.13.0"),
-                "got the expected stdout",
-            );
-        }
-        Err(e) => return Err(e),
-    }
-    match run_command(
+    let (stdout, _) = run_command(delta_bin.as_ref(), &["--version"])?;
+    assert!(stdout.is_some(), "got stdout from delta");
+    assert!(
+        stdout.unwrap().contains("delta 0.13.0"),
+        "got the expected stdout",
+    );
+    let (stdout, _) = run_command(
         &PathBuf::from("file"),
         &[delta_bin.to_string_lossy().as_ref()],
-    ) {
-        Ok((stdout, _)) => {
-            assert!(stdout.is_some(), "got stdout from file");
-            assert!(
-                stdout.unwrap().contains("statically linked"),
-                "got the expected stdout",
-            );
-        }
-        Err(e) => return Err(e),
-    }
+    )?;
+    assert!(stdout.is_some(), "got stdout from file");
+    assert!(
+        stdout.unwrap().contains("statically linked"),
+        "got the expected stdout",
+    );
 
     Ok(())
 }
