@@ -223,14 +223,10 @@ fn golangci_lint(td: TempDir, ubi: &Path) -> Result<()> {
 #[rstest]
 #[serial]
 fn ubi_self_upgrade(td: TempDir, ubi: &Path) -> Result<()> {
-    let ref_name = env::var("GITHUB_REF_NAME").unwrap_or_default();
-    // This test can fail if run on a tag that triggers a release, because it will find a new
-    // in-progress release, and the binary for the platform on which we're running may not yet be
-    // available.
-    if ref_name.starts_with('v') || ref_name.starts_with("ubi-v") {
-        return Ok(());
-    }
-
+    // This is safe to run in CI for a release tag. The `publish-release` job in
+    // .github/workflows/ci.yml waits for this test, and it creates a draft, which GitHub never
+    // returns as the latest release, so this can't find a release whose binaries aren't all
+    // uploaded yet.
     let new_ubi_dir = TempDir::new()?;
     // We use a name other than `ubi` because a self-upgrade must replace the running exe under its
     // own name, not write a new `ubi` next to it.

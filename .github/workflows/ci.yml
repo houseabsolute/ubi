@@ -249,7 +249,9 @@ jobs:
           # run's artifacts are attached to the release.
           executable-name: ubi
           # The release is created as a draft so it can be reviewed before it goes out, and it is
-          # not marked as the latest release, matching what this job did before.
+          # not marked as the latest release, matching what this job did before. The
+          # `ubi_self_upgrade` test also relies on the draft, and on the `needs` above, to never
+          # see a release whose binaries aren't all uploaded yet.
           draft: "true"
           latest: "false"
 
