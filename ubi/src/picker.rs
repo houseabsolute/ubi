@@ -1122,19 +1122,22 @@ mod test {
         None,
         1
     )]
+    // These cases each have a second asset that sorts first, so they only pass if the arch matching
+    // and the macOS ARM preference for universal builds pick the right one. With just one asset,
+    // `pick_asset` returns it without any matching.
     #[case::aarch64_apple_darwin_pick_the_x86_64_asset_on_macOS_ARM_if_no_aarch64_asset_is_available(
         "aarch64-apple-darwin",
-        &["project-Macos-x86-64.tar.gz"],
+        &["project-Macos-i686.tar.gz", "project-Macos-x86-64.tar.gz"],
         None,
         None,
-        0
+        1
     )]
     #[case::aarch64_apple_darwin_pick_the_all_asset_on_macOS_ARM_if_no_aarch64_asset_is_available(
         "aarch64-apple-darwin",
-        &["project-Macos-all.tar.gz"],
+        &["project-a-Macos-x86-64.tar.gz", "project-b-Macos-all.tar.gz"],
         None,
         None,
-        0
+        1
     )]
     #[case::x86_64_unknown_linux_musl_only_one_asset(
         "x86_64-unknown-linux-musl",
