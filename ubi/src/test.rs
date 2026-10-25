@@ -1,5 +1,5 @@
 use crate::UbiBuilder;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use mockito::Server;
 use platforms::PlatformReq;
 use reqwest::header::ACCEPT;
@@ -16,39 +16,40 @@ use url::Url;
 async fn asset_picking() -> Result<()> {
     struct Test {
         platforms: &'static [&'static str],
-        expect_ubi: Option<(u32, &'static str)>,
-        expect_omegasort: Option<(u32, &'static str)>,
+        expect_ubi: (u32, &'static str),
+        // The error is matched as a prefix, since the full message lists every asset.
+        expect_omegasort: Result<(u32, &'static str), &'static str>,
     }
     let tests: &[Test] = &[
         Test {
             platforms: &["aarch64-apple-darwin"],
-            expect_ubi: Some((96_252_654, "ubi-Darwin-aarch64.tar.gz")),
-            expect_omegasort: Some((84_376_701, "omegasort_0.0.7_Darwin_arm64.tar.gz")),
+            expect_ubi: (96_252_654, "ubi-Darwin-aarch64.tar.gz"),
+            expect_omegasort: Ok((84_376_701, "omegasort_0.0.7_Darwin_arm64.tar.gz")),
         },
         Test {
             platforms: &["x86_64-apple-darwin"],
-            expect_ubi: Some((96_252_671, "ubi-Darwin-x86_64.tar.gz")),
-            expect_omegasort: Some((84_376_694, "omegasort_0.0.7_Darwin_x86_64.tar.gz")),
+            expect_ubi: (96_252_671, "ubi-Darwin-x86_64.tar.gz"),
+            expect_omegasort: Ok((84_376_694, "omegasort_0.0.7_Darwin_x86_64.tar.gz")),
         },
         Test {
             platforms: &["x86_64-unknown-freebsd"],
-            expect_ubi: Some((1, "ubi-FreeBSD-x86_64.tar.gz")),
-            expect_omegasort: Some((84_376_692, "omegasort_0.0.7_FreeBSD_x86_64.tar.gz")),
+            expect_ubi: (1, "ubi-FreeBSD-x86_64.tar.gz"),
+            expect_omegasort: Ok((84_376_692, "omegasort_0.0.7_FreeBSD_x86_64.tar.gz")),
         },
         Test {
             platforms: &["x86_64-unknown-illumos"],
-            expect_ubi: Some((4, "ubi-Illumos-x86_64.tar.gz")),
-            expect_omegasort: Some((4, "omegasort_0.0.7_Illumos_x86_64.tar.gz")),
+            expect_ubi: (4, "ubi-Illumos-x86_64.tar.gz"),
+            expect_omegasort: Ok((4, "omegasort_0.0.7_Illumos_x86_64.tar.gz")),
         },
         Test {
             platforms: &["aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl"],
-            expect_ubi: Some((96_252_412, "ubi-Linux-aarch64-musl.tar.gz")),
-            expect_omegasort: Some((84_376_697, "omegasort_0.0.7_Linux_arm64.tar.gz")),
+            expect_ubi: (96_252_412, "ubi-Linux-aarch64-musl.tar.gz"),
+            expect_omegasort: Ok((84_376_697, "omegasort_0.0.7_Linux_arm64.tar.gz")),
         },
         Test {
             platforms: &["arm-unknown-linux-musleabi"],
-            expect_ubi: Some((96_252_419, "ubi-Linux-arm-musl.tar.gz")),
-            expect_omegasort: Some((42, "omegasort_0.0.7_Linux_arm.tar.gz")),
+            expect_ubi: (96_252_419, "ubi-Linux-arm-musl.tar.gz"),
+            expect_omegasort: Ok((42, "omegasort_0.0.7_Linux_arm.tar.gz")),
         },
         Test {
             platforms: &[
@@ -57,94 +58,98 @@ async fn asset_picking() -> Result<()> {
                 "i686-unknown-linux-gnu",
                 "i686-unknown-linux-musl",
             ],
-            expect_ubi: Some((62, "ubi-Linux-i586-musl.tar.gz")),
-            expect_omegasort: Some((62, "omegasort_0.0.7_Linux_386.tar.gz")),
+            expect_ubi: (62, "ubi-Linux-i586-musl.tar.gz"),
+            expect_omegasort: Ok((62, "omegasort_0.0.7_Linux_386.tar.gz")),
         },
         Test {
             platforms: &["mips-unknown-linux-gnu", "mips-unknown-linux-musl"],
-            expect_ubi: Some((50, "ubi-Linux-mips-musl.tar.gz")),
-            expect_omegasort: Some((50, "omegasort_0.0.7_Linux_mips.tar.gz")),
+            expect_ubi: (50, "ubi-Linux-mips-musl.tar.gz"),
+            expect_omegasort: Ok((50, "omegasort_0.0.7_Linux_mips.tar.gz")),
         },
         Test {
             platforms: &["mipsel-unknown-linux-gnu", "mipsel-unknown-linux-musl"],
-            expect_ubi: Some((52, "ubi-Linux-mipsel-musl.tar.gz")),
-            expect_omegasort: Some((52, "omegasort_0.0.7_Linux_mipsle.tar.gz")),
+            expect_ubi: (52, "ubi-Linux-mipsel-musl.tar.gz"),
+            expect_omegasort: Ok((52, "omegasort_0.0.7_Linux_mipsle.tar.gz")),
         },
         Test {
             platforms: &[
                 "mips64-unknown-linux-gnuabi64",
                 "mips64-unknown-linux-muslabi64",
             ],
-            expect_ubi: Some((51, "ubi-Linux-mips64-musl.tar.gz")),
-            expect_omegasort: Some((51, "omegasort_0.0.7_Linux_mips64.tar.gz")),
+            expect_ubi: (51, "ubi-Linux-mips64-musl.tar.gz"),
+            expect_omegasort: Ok((51, "omegasort_0.0.7_Linux_mips64.tar.gz")),
         },
         Test {
             platforms: &[
                 "mips64el-unknown-linux-gnuabi64",
                 "mips64el-unknown-linux-muslabi64",
             ],
-            expect_ubi: Some((53, "ubi-Linux-mips64el-musl.tar.gz")),
-            expect_omegasort: Some((53, "omegasort_0.0.7_Linux_mips64le.tar.gz")),
+            expect_ubi: (53, "ubi-Linux-mips64el-musl.tar.gz"),
+            expect_omegasort: Ok((53, "omegasort_0.0.7_Linux_mips64le.tar.gz")),
         },
         Test {
             platforms: &["powerpc-unknown-linux-gnu"],
-            expect_ubi: Some((54, "ubi-Linux-powerpc-gnu.tar.gz")),
-            expect_omegasort: Some((54, "omegasort_0.0.7_Linux_ppc.tar.gz")),
+            expect_ubi: (54, "ubi-Linux-powerpc-gnu.tar.gz"),
+            expect_omegasort: Ok((54, "omegasort_0.0.7_Linux_ppc.tar.gz")),
         },
         Test {
             platforms: &["powerpc64-unknown-linux-gnu"],
-            expect_ubi: Some((55, "ubi-Linux-powerpc64-gnu.tar.gz")),
-            expect_omegasort: Some((55, "omegasort_0.0.7_Linux_ppc64.tar.gz")),
+            expect_ubi: (55, "ubi-Linux-powerpc64-gnu.tar.gz"),
+            expect_omegasort: Ok((55, "omegasort_0.0.7_Linux_ppc64.tar.gz")),
         },
         Test {
             platforms: &["powerpc64le-unknown-linux-gnu"],
-            expect_ubi: Some((56, "ubi-Linux-powerpc64le-gnu.tar.gz")),
-            expect_omegasort: Some((56, "omegasort_0.0.7_Linux_ppc64le.tar.gz")),
+            expect_ubi: (56, "ubi-Linux-powerpc64le-gnu.tar.gz"),
+            expect_omegasort: Ok((56, "omegasort_0.0.7_Linux_ppc64le.tar.gz")),
         },
         Test {
             platforms: &["riscv64gc-unknown-linux-gnu"],
-            expect_ubi: Some((57, "ubi-Linux-riscv64-gnu.tar.gz")),
-            expect_omegasort: Some((57, "omegasort_0.0.7_Linux_riscv64.tar.gz")),
+            expect_ubi: (57, "ubi-Linux-riscv64-gnu.tar.gz"),
+            expect_omegasort: Ok((57, "omegasort_0.0.7_Linux_riscv64.tar.gz")),
         },
         Test {
             platforms: &["s390x-unknown-linux-gnu"],
-            expect_ubi: Some((58, "ubi-Linux-s390x-gnu.tar.gz")),
-            expect_omegasort: Some((58, "omegasort_0.0.7_Linux_s390x.tar.gz")),
+            expect_ubi: (58, "ubi-Linux-s390x-gnu.tar.gz"),
+            expect_omegasort: Ok((58, "omegasort_0.0.7_Linux_s390x.tar.gz")),
         },
         Test {
             platforms: &["sparc64-unknown-linux-gnu"],
-            expect_ubi: Some((59, "ubi-Linux-sparc64-gnu.tar.gz")),
-            expect_omegasort: None,
+            expect_ubi: (59, "ubi-Linux-sparc64-gnu.tar.gz"),
+            expect_omegasort: Err(
+                "could not find a release asset for this OS (linux) and architecture (sparc64) from",
+            ),
         },
         Test {
             platforms: &["x86_64-unknown-linux-musl"],
-            expect_ubi: Some((96_297_448, "ubi-Linux-x86_64-musl.tar.gz")),
-            expect_omegasort: Some((84_376_700, "omegasort_0.0.7_Linux_x86_64.tar.gz")),
+            expect_ubi: (96_297_448, "ubi-Linux-x86_64-musl.tar.gz"),
+            expect_omegasort: Ok((84_376_700, "omegasort_0.0.7_Linux_x86_64.tar.gz")),
         },
         Test {
             platforms: &["x86_64-unknown-netbsd"],
-            expect_ubi: Some((5, "ubi-NetBSD-x86_64.tar.gz")),
-            expect_omegasort: Some((5, "omegasort_0.0.7_NetBSD_x86_64.tar.gz")),
+            expect_ubi: (5, "ubi-NetBSD-x86_64.tar.gz"),
+            expect_omegasort: Ok((5, "omegasort_0.0.7_NetBSD_x86_64.tar.gz")),
         },
         Test {
             platforms: &["sparcv9-sun-solaris"],
-            expect_ubi: Some((61, "ubi-Solaris-sparc64.tar.gz")),
-            expect_omegasort: None,
+            expect_ubi: (61, "ubi-Solaris-sparc64.tar.gz"),
+            expect_omegasort: Err(
+                "could not find a release asset for this OS (solaris) and architecture (sparc64) from",
+            ),
         },
         Test {
             platforms: &["x86_64-pc-solaris"],
-            expect_ubi: Some((6, "ubi-Solaris-x86_64.tar.gz")),
-            expect_omegasort: Some((6, "omegasort_0.0.7_Solaris_x86_64.tar.gz")),
+            expect_ubi: (6, "ubi-Solaris-x86_64.tar.gz"),
+            expect_omegasort: Ok((6, "omegasort_0.0.7_Solaris_x86_64.tar.gz")),
         },
         Test {
             platforms: &["aarch64-pc-windows-msvc"],
-            expect_ubi: Some((7, "ubi-Windows-aarch64.zip")),
-            expect_omegasort: Some((84_376_695, "omegasort_0.0.7_Windows_arm64.tar.gz")),
+            expect_ubi: (7, "ubi-Windows-aarch64.zip"),
+            expect_omegasort: Ok((84_376_695, "omegasort_0.0.7_Windows_arm64.tar.gz")),
         },
         Test {
             platforms: &["x86_64-pc-windows-gnu", "x86_64-pc-windows-msvc"],
-            expect_ubi: Some((96_252_617, "ubi-Windows-x86_64.zip")),
-            expect_omegasort: Some((84_376_693, "omegasort_0.0.7_Windows_x86_64.tar.gz")),
+            expect_ubi: (96_252_617, "ubi-Windows-x86_64.zip"),
+            expect_omegasort: Ok((84_376_693, "omegasort_0.0.7_Windows_x86_64.tar.gz")),
         },
     ];
 
@@ -173,50 +178,68 @@ async fn asset_picking() -> Result<()> {
                 .unwrap_or_else(|e| panic!("could not create PlatformReq for {p}: {e}"));
             let platform = req.matching_platforms().next().unwrap();
 
-            if let Some(expect_ubi) = t.expect_ubi {
-                let mut ubi = UbiBuilder::new()
-                    .project("houseabsolute/ubi")
-                    .platform(platform)
-                    .is_musl(false)
-                    .api_base_url(&url)
-                    .build()?;
-                let asset = ubi.asset().await?;
-                let expect_ubi_url = Url::parse(&format!(
-                    "https://api.github.com/repos/houseabsolute/ubi/releases/assets/{}",
-                    expect_ubi.0
-                ))?;
-                assert_eq!(
-                    asset.url, expect_ubi_url,
-                    "picked {expect_ubi_url} as ubi url",
-                );
-                assert_eq!(
-                    asset.name, expect_ubi.1,
-                    "picked {} as ubi asset name",
-                    expect_ubi.1,
-                );
-            }
+            let mut ubi = UbiBuilder::new()
+                .project("houseabsolute/ubi")
+                .platform(platform)
+                .is_musl(false)
+                .api_base_url(&url)
+                .build()?;
+            let asset = ubi
+                .asset()
+                .await
+                .with_context(|| format!("picking a ubi asset for {p}"))?;
+            let expect_ubi_url = Url::parse(&format!(
+                "https://api.github.com/repos/houseabsolute/ubi/releases/assets/{}",
+                t.expect_ubi.0
+            ))?;
+            assert_eq!(
+                asset.url, expect_ubi_url,
+                "picked {expect_ubi_url} as ubi url",
+            );
+            assert_eq!(
+                asset.name, t.expect_ubi.1,
+                "picked {} as ubi asset name",
+                t.expect_ubi.1,
+            );
 
-            if let Some(expect_omegasort) = t.expect_omegasort {
-                let mut ubi = UbiBuilder::new()
-                    .project("houseabsolute/omegasort")
-                    .platform(platform)
-                    .is_musl(false)
-                    .api_base_url(&url)
-                    .build()?;
-                let asset = ubi.asset().await?;
-                let expect_omegasort_url = Url::parse(&format!(
-                    "https://api.github.com/repos/houseabsolute/omegasort/releases/assets/{}",
-                    expect_omegasort.0
-                ))?;
-                assert_eq!(
-                    asset.url, expect_omegasort_url,
-                    "picked {expect_omegasort_url} as omegasort url",
-                );
-                assert_eq!(
-                    asset.name, expect_omegasort.1,
-                    "picked {} as omegasort ID",
-                    expect_omegasort.1,
-                );
+            let mut ubi = UbiBuilder::new()
+                .project("houseabsolute/omegasort")
+                .platform(platform)
+                .is_musl(false)
+                .api_base_url(&url)
+                .build()?;
+            let res = ubi.asset().await;
+            match t.expect_omegasort {
+                Err(expect_err) => {
+                    let err = match res {
+                        Ok(asset) => panic!(
+                            "expected an omegasort error for {p}, but it picked {}",
+                            asset.name,
+                        ),
+                        Err(e) => e.to_string(),
+                    };
+                    assert!(
+                        err.starts_with(expect_err),
+                        "omegasort error for {p} was `{err}`, expected it to start with `{expect_err}`",
+                    );
+                }
+                Ok(expect_omegasort) => {
+                    let asset =
+                        res.with_context(|| format!("picking an omegasort asset for {p}"))?;
+                    let expect_omegasort_url = Url::parse(&format!(
+                        "https://api.github.com/repos/houseabsolute/omegasort/releases/assets/{}",
+                        expect_omegasort.0
+                    ))?;
+                    assert_eq!(
+                        asset.url, expect_omegasort_url,
+                        "picked {expect_omegasort_url} as omegasort url",
+                    );
+                    assert_eq!(
+                        asset.name, expect_omegasort.1,
+                        "picked {} as omegasort ID",
+                        expect_omegasort.1,
+                    );
+                }
             }
         }
     }
