@@ -1287,13 +1287,15 @@ async fn min_age_days_no_old_enough_release() -> Result<()> {
 }
 
 #[test(tokio::test)]
-async fn min_age_days_picks_exact_threshold() -> Result<()> {
-    // Test that min_age_days works correctly at the exact threshold
+async fn min_age_days_picks_release_just_past_threshold() -> Result<()> {
+    // The release is dated 7 days before the clock reading here, and the cutoff comes from a later
+    // reading, so the release is always a little older than the cutoff. The test for a release
+    // exactly at the cutoff is in forge.rs, where the cutoff can be fixed.
     let mut server = Server::new_async().await;
     let url = server.url();
 
     let now = chrono::Utc::now();
-    let exactly_seven_days_ago = now - chrono::Duration::days(7);
+    let seven_days_ago = now - chrono::Duration::days(7);
     let six_days_ago = now - chrono::Duration::days(6);
 
     let releases_response = format!(
@@ -1318,7 +1320,7 @@ async fn min_age_days_picks_exact_threshold() -> Result<()> {
   }}
 ]"#,
         six_days_ago.to_rfc3339(),
-        exactly_seven_days_ago.to_rfc3339()
+        seven_days_ago.to_rfc3339()
     );
 
     let m = server
@@ -1336,7 +1338,6 @@ async fn min_age_days_picks_exact_threshold() -> Result<()> {
     let platform = req.matching_platforms().next().unwrap();
 
     // Request with min_age_days = 7 should pick the 7-day-old release
-    // (the comparison is <=, so exactly 7 days old should qualify)
     let mut ubi = UbiBuilder::new()
         .project("test/project")
         .platform(platform)
@@ -1347,7 +1348,7 @@ async fn min_age_days_picks_exact_threshold() -> Result<()> {
     let asset = ubi.asset().await?;
     assert_eq!(
         asset.name, "project-Linux-x86_64-v0.9.0.tar.gz",
-        "should pick the release that is exactly 7 days old"
+        "should pick the release that is 7 days old"
     );
 
     m.assert_async().await;

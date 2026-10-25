@@ -130,6 +130,19 @@ impl Forge {
         let min_date = chrono::Utc::now()
             .checked_sub_signed(chrono::Duration::days(i64::from(min_age_days)))
             .ok_or_else(|| anyhow!("{min_age_days} days is too far in the past"))?;
+        self.fetch_assets_released_by(client, min_date, min_age_days)
+            .await
+    }
+
+    // This is split out so tests can pass a fixed cutoff. Otherwise the clock moves on between the
+    // test dating a release and this reading the clock, so a release can never be exactly at the
+    // cutoff, and the test can't tell `<=` from `<`.
+    async fn fetch_assets_released_by(
+        &self,
+        client: &Client,
+        min_date: chrono::DateTime<chrono::Utc>,
+        min_age_days: u32,
+    ) -> Result<Vec<Asset>> {
         let mut url = Some(
             self.forge_type
                 .releases_list_url(&self.project_name, self.api_base_url.clone()),
@@ -903,6 +916,58 @@ mod tests {
         let client = Client::new();
         let got_assets = forge.fetch_assets(&client).await?;
         assert_eq!(got_assets, assets);
+
+        m.assert_async().await;
+
+        Ok(())
+    }
+
+    // A release dated exactly at the cutoff is old enough.
+    #[test(tokio::test)]
+    #[serial]
+    async fn fetch_assets_released_by_includes_a_release_at_the_cutoff() -> Result<()> {
+        let _env = EnvGuard::new();
+        env::remove_var("GITHUB_TOKEN");
+
+        let min_date = chrono::Utc::now();
+        let newer = Asset {
+            name: "newer".to_string(),
+            url: Url::parse("https://api.github.com/repos/houseabsolute/ubi/releases/assets/1")?,
+        };
+        let at_cutoff = Asset {
+            name: "at-cutoff".to_string(),
+            url: Url::parse("https://api.github.com/repos/houseabsolute/ubi/releases/assets/2")?,
+        };
+        let releases = vec![
+            github::Release {
+                assets: vec![newer],
+                published_at: min_date + chrono::Duration::nanoseconds(1),
+            },
+            github::Release {
+                assets: vec![at_cutoff.clone()],
+                published_at: min_date,
+            },
+        ];
+
+        let mut server = Server::new_async().await;
+        let m = server
+            .mock("GET", "/repos/houseabsolute/ubi/releases")
+            .with_status(200)
+            .with_body(serde_json::to_string(&releases)?)
+            .create_async()
+            .await;
+
+        let forge = ForgeType::GitHub.new_forge(
+            "houseabsolute/ubi".to_string(),
+            None,
+            Some(server.url()),
+            None,
+        )?;
+
+        crate::builder::install_crypto_provider();
+        let client = Client::new();
+        let got_assets = forge.fetch_assets_released_by(&client, min_date, 7).await?;
+        assert_eq!(got_assets, vec![at_cutoff]);
 
         m.assert_async().await;
 
