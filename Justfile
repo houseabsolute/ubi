@@ -1,8 +1,9 @@
 # Set by devcontainer.json, so recipes can tell whether they are already running inside the dev
 # container. Outside it, everything is wrapped in `devcontainer exec`. Inside, there is nothing to
-# wrap - the tools are right there, and wrapping would try to start a nested container. Unlike the
-# git mount below, this lives in devcontainer.json, so `devcontainer up` recreates a stale
-# container on its own and no rebuild is needed.
+# wrap - the tools are right there, and wrapping would try to start a nested container. Like the
+# git mount below, a container created before this setting existed won't get it from
+# `devcontainer up`, which reuses an existing container and only applies `containerEnv` when it
+# creates one. Run `just rebuild` once to pick it up.
 _in_container := env("UBI_DEVCONTAINER", "")
 # The devcontainer CLI is pinned in mise.toml, so go through mise rather than assuming the caller
 # has mise activated in their shell. Git hooks in particular run with a bare PATH.
