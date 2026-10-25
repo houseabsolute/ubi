@@ -287,10 +287,16 @@ fn no_color_is_set() -> bool {
 #[cfg(feature = "logging")]
 impl ColorChoice {
     fn use_color(self) -> bool {
+        self.use_color_for(std::io::stderr().is_terminal())
+    }
+
+    // This takes the terminal check as an argument so tests can try both answers. Tests almost
+    // never run with stderr on a terminal, so without this they could only ever check one.
+    fn use_color_for(self, stderr_is_terminal: bool) -> bool {
         match self {
             ColorChoice::Always => true,
             ColorChoice::Never => false,
-            ColorChoice::Auto => !no_color_is_set() && std::io::stderr().is_terminal(),
+            ColorChoice::Auto => !no_color_is_set() && stderr_is_terminal,
         }
     }
 }
@@ -381,45 +387,51 @@ mod color_choice_tests {
 
     #[test]
     #[serial]
-    fn always_and_never_ignore_no_color() {
+    fn always_and_never_ignore_no_color_and_the_terminal() {
         for no_color in [None, Some(""), Some("0"), Some("1")] {
             let _guard = NoColorGuard::new(no_color);
-            assert!(
-                ColorChoice::Always.use_color(),
-                "Always with NO_COLOR={no_color:?}"
-            );
-            assert!(
-                !ColorChoice::Never.use_color(),
-                "Never with NO_COLOR={no_color:?}"
-            );
+            for is_terminal in [true, false] {
+                assert!(
+                    ColorChoice::Always.use_color_for(is_terminal),
+                    "Always with NO_COLOR={no_color:?} and is_terminal={is_terminal}"
+                );
+                assert!(
+                    !ColorChoice::Never.use_color_for(is_terminal),
+                    "Never with NO_COLOR={no_color:?} and is_terminal={is_terminal}"
+                );
+            }
         }
     }
 
     #[test]
     #[serial]
     fn auto_respects_no_color() {
-        // Tests do not run with a terminal attached to stderr, so `Auto` is never colorized here.
-        // What we can check is that a meaningfully-set `NO_COLOR` disables color no matter what,
-        // which is the half of the logic that doesn't depend on the environment the test runs in.
-        for no_color in ["1", "true", "yes", "anything at all"] {
+        // A meaningfully set `NO_COLOR` disables color even when stderr is a terminal.
+        // Only an exact `0` counts as unset, so `00` and `false` still disable color.
+        for no_color in ["1", "true", "yes", "false", "00", "anything at all"] {
             let _guard = NoColorGuard::new(Some(no_color));
-            assert!(!ColorChoice::Auto.use_color(), "NO_COLOR={no_color}");
+            for is_terminal in [true, false] {
+                assert!(
+                    !ColorChoice::Auto.use_color_for(is_terminal),
+                    "Auto with NO_COLOR={no_color} and is_terminal={is_terminal}"
+                );
+            }
         }
     }
 
     #[test]
     #[serial]
     fn auto_matches_stderr_is_a_terminal_when_no_color_is_not_meaningfully_set() {
-        use std::io::IsTerminal;
-        let is_terminal = std::io::stderr().is_terminal();
         // An unset, empty, or `0` value all mean "the user did not ask us to disable color".
         for no_color in [None, Some(""), Some("0")] {
             let _guard = NoColorGuard::new(no_color);
-            assert_eq!(
-                ColorChoice::Auto.use_color(),
-                is_terminal,
-                "Auto with NO_COLOR={no_color:?}"
-            );
+            for is_terminal in [true, false] {
+                assert_eq!(
+                    ColorChoice::Auto.use_color_for(is_terminal),
+                    is_terminal,
+                    "Auto with NO_COLOR={no_color:?} and is_terminal={is_terminal}"
+                );
+            }
         }
     }
 }
