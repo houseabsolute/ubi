@@ -1,6 +1,6 @@
-// Getting these running on other archs would be challenging. First, we'd have to use `cross build`
-// when building the ubi that's run for tests. Second, the tests would have to be adjusted to
-// account for every platform with a release for one of the projects that's used in these tests.
+// Getting these running on other archs would be challenging, since the tests would have to be
+// adjusted to account for every platform with a release for one of the projects that's used in
+// these tests.
 #![cfg(any(
     all(target_os = "linux", target_arch = "x86_64"),
     target_os = "macos",
@@ -22,18 +22,12 @@ use std::{
 use tempfile::TempDir;
 use which::which;
 
+// Cargo builds this binary for the test run with the same target, profile and features as the
+// tests themselves, so CI tests the same `ubi` it builds, like a `native-tls` or musl build.
 #[fixture]
 #[once]
 fn ubi() -> PathBuf {
-    let cargo = make_exe_pathbuf(&["cargo"]);
-    run_command(&cargo, &["build"]).expect("could not build ubi");
-
-    let mut ubi = env::current_dir().expect("could not get current dir");
-    ubi.push("..");
-    ubi.push("target");
-    ubi.push("debug");
-    ubi.push(if cfg!(windows) { "ubi.exe" } else { "ubi" });
-    ubi.canonicalize().expect("could not canonicalize ubi path")
+    PathBuf::from(env!("CARGO_BIN_EXE_ubi"))
 }
 
 #[fixture]
