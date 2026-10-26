@@ -147,6 +147,14 @@ jobs:
             "--locked --release --features ${{ steps.set-features-flag-value.outputs.features }}"
           strip: true
           cross-version: ${{ matrix.platform.cross-version }}
+      # This has to run before the tests. Dev-dependencies turn on more features in shared crates, so
+      # `cargo test` rebuilds the binary at the same path, and the test step doesn't strip it.
+      - name: Package artifacts
+        uses: houseabsolute/actions-rust-release@9e126fd5fc18f4cecf358b3909f3991ad59663dc # v1.0.1
+        with:
+          executable-name: ubi
+          target: ${{ matrix.platform.target }}
+        if: matrix.toolchain == 'stable' && matrix.platform.features == ''
       - name: Run tests
         uses: houseabsolute/actions-rust-cross@21b0f18dc621b25bfae556ff2791fca4173121e8 # v1.0.8
         with:
@@ -156,12 +164,6 @@ jobs:
           args:
             "--locked --release  --features ${{ steps.set-features-flag-value.outputs.features }}"
         if: ${{ !matrix.platform.skip-tests }}
-      - name: Package artifacts
-        uses: houseabsolute/actions-rust-release@9e126fd5fc18f4cecf358b3909f3991ad59663dc # v1.0.1
-        with:
-          executable-name: ubi
-          target: ${{ matrix.platform.target }}
-        if: matrix.toolchain == 'stable' && matrix.platform.features == ''
 
   test-alpine:
     name: Alpine Linux
