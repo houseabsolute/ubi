@@ -15,6 +15,14 @@ jobs:
   security_audit:
     name: Run cargo audit
     runs-on: ubuntu-24.04
+    permissions:
+      # Naming any permission at all sets every other one to "none", so the checkout step needs
+      # `contents: read` spelled out here.
+      contents: read # For the checkout step.
+      # The audit action opens, updates and closes an issue for each advisory when it runs on
+      # master, which a scheduled run always does. Without this the API calls fail and the action
+      # ignores that.
+      issues: write # To open an issue for each advisory.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

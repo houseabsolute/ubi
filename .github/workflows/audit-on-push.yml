@@ -26,3 +26,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions-rust-lang/audit@72c09e02f132669d52284a3323acdb503cfc1a24 # v1.2.7
+        with:
+          # The nightly audit opens the issues, so this job can keep a read-only token. A
+          # vulnerability still fails the job. Warnings, like an unmaintained or yanked crate, only
+          # show up in the step summary here, but the nightly run opens issues for those too.
+          createIssues: false
