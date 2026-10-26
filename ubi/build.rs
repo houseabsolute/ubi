@@ -7,7 +7,9 @@ fn main() {
     // https://doc.rust-lang.org/cargo/reference/environment-variables.html#environment-variables-cargo-sets-for-build-scripts
     // So we just re-export them to the crate code.
     println!("cargo:rustc-env=TARGET={}", env::var("TARGET").unwrap());
-    // By default Cargo only runs the build script when a file changes.  This
-    // makes it re-run on target change
-    println!("cargo:rerun-if-changed-env=TARGET");
+    // Cargo keeps a separate build of this script's output for each target, so the script never
+    // needs to re-run when a source file changes. Without any `rerun-if` line, Cargo would re-run it
+    // every time a file in the package changes. `rerun-if-env-changed=TARGET` can't be used here,
+    // because it checks Cargo's own environment, not the `TARGET` that Cargo gives this script.
+    println!("cargo:rerun-if-changed=build.rs");
 }
