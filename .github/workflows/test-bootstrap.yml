@@ -89,7 +89,11 @@ jobs:
 
           if [ $( id -u ) -eq 0 ]; then
               adduser -D github
-              sudo -u github ./bootstrap/test/test-bootstrap.sh "$SCRIPT" "$TAG"
+              # sudo clears the environment, and without the token the test's ubi call can hit the
+              # GitHub API's anonymous rate limit. We name the variable with --preserve-env instead
+              # of passing GITHUB_TOKEN=... as an argument, so `set -x` doesn't print the token.
+              sudo --preserve-env=GITHUB_TOKEN -u github \
+                  ./bootstrap/test/test-bootstrap.sh "$SCRIPT" "$TAG"
           else
               ./bootstrap/test/test-bootstrap.sh "$SCRIPT" "$TAG"
           fi
