@@ -9,7 +9,10 @@
 # the CLI waits forever. It gets stuck in one very specific place - right after
 # printing "Container started", with the container running but before any
 # lifecycle command has run. Re-running always works, because the container
-# then already exists and the CLI never waits for an event.
+# then already exists and the CLI never waits for an event. That's only true if
+# the re-run keeps that container, so retries drop the
+# `--remove-existing-container` flag that `just rebuild` passes. The stuck
+# attempt already replaced the old container, so the rebuild has done its job.
 #
 # This is https://github.com/devcontainers/cli/issues/1236, still open as of
 # CLI 0.88.0. Drop this wrapper once it's fixed upstream.
@@ -71,10 +74,11 @@ is_stuck() {
         tail -n 1 "$log" | grep -q 'Container started$'
 }
 
+args=("$@")
 for attempt in $(seq 1 "$max_attempts"); do
     : >"$log"
 
-    mise exec -- devcontainer up "$@" >"$log" 2>&1 &
+    mise exec -- devcontainer up "${args[@]}" >"$log" 2>&1 &
     pid=$!
 
     tail -n +1 -f --pid="$pid" "$log" &
@@ -98,6 +102,16 @@ for attempt in $(seq 1 "$max_attempts"); do
     if [ "$stuck" -eq 0 ]; then
         exit "$status"
     fi
+
+    retry_args=()
+    for arg in "${args[@]}"; do
+        case "$arg" in
+        # No other flag starts with either name, so a prefix match is safe.
+        --remove-existing-container* | --removeExistingContainer*) ;;
+        *) retry_args+=("$arg") ;;
+        esac
+    done
+    args=("${retry_args[@]}")
 
     if [ "$attempt" -lt "$max_attempts" ]; then
         echo "devcontainer up is stuck waiting for the container start event," \
