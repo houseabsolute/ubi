@@ -2,6 +2,8 @@
 
 ## NEXT - TBD
 
+- The `ubi` library no longer depends on `serial_test`, which it only used in its own tests, or on
+  `async-trait`, which it didn't use at all. Crates that depend on `ubi` no longer build them.
 - When every asset left after filtering is an archive, and a zip or 7z file has a tarball with the
   same name apart from the extension, `ubi` now drops the zip or 7z file in favor of the tarball.
   Zip and 7z files don't reliably record whether a file is executable, which `ubi` uses to find the

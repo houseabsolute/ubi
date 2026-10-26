@@ -10,7 +10,6 @@ edition.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-async-trait.workspace = true
 binstall-tar.workspace = true
 bzip2.workspace = true
 cap-std.workspace = true
@@ -27,8 +26,6 @@ regex.workspace = true
 reqwest.workspace = true
 rustls = { workspace = true, optional = true }
 serde.workspace = true
-serde_json.workspace = true
-serial_test.workspace = true
 sevenz-rust2.workspace = true
 strum.workspace = true
 tempfile.workspace = true
@@ -62,6 +59,8 @@ env_logger.workspace = true
 fern.workspace = true
 mockito.workspace = true
 rstest.workspace = true
+serde_json.workspace = true
+serial_test.workspace = true
 test-case.workspace = true
 test-log.workspace = true
 tokio.workspace = true
