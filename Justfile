@@ -52,9 +52,17 @@ test rust-log="" *args: _up
       {{ if rust-log != "" { _env + " RUST_LOG=" + rust-log } else { "" } }} \
       {{ _with_tokens }} cargo test {{ args }}
 
+# `devcontainer exec` doesn't pass the host's environment through, so the lint recipe passes
+# GIT_INDEX_FILE on by hand. The pre-commit hook needs this for `git commit -a` and
+# `git commit <path>`, where git keeps the staged files in a temporary index. The hook first makes
+# the path relative to the repo, since the container mounts the repo at a different path.
+_index_file := env("GIT_INDEX_FILE", "")
+
 # This needs the GitHub token because zizmor, one of the linters, uses it for its online audits.
 lint *args: _up
-    {{ _forward_tokens }} {{ _dce }} {{ _with_tokens }} mise exec -- precious lint {{ args }}
+    {{ _forward_tokens }} {{ _dce }} \
+      {{ if _index_file != "" { _env + " GIT_INDEX_FILE=" + quote(_index_file) } else { "" } }} \
+      {{ _with_tokens }} mise exec -- precious lint {{ args }}
 
 tidy *args: _up
     {{ _dce }} mise exec -- precious tidy {{ args }}
