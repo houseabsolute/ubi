@@ -886,9 +886,7 @@ mod test {
         assert!(picked_asset.is_err());
         assert!(picked_asset
             .err()
-            .map(|e| e.to_string())
-            .unwrap_or_default()
-            .starts_with(expect_err));
+            .is_some_and(|e| e.to_string().starts_with(expect_err)));
 
         Ok(())
     }

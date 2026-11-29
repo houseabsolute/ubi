@@ -2,6 +2,15 @@
 
 ## NEXT - TBD
 
+- Added a `--sha256` flag, settable with `UBI_SHA256`, and a matching `UbiBuilder::sha256` method.
+  This takes the SHA-256 hex digest of the downloaded release file (the archive or file as
+  downloaded, not the extracted executable), and the install fails if the download does not match.
+  The digest is case-insensitive and surrounding whitespace is ignored. The digest is of the file
+  ubi picks for the current OS/arch, so with `--project` and `--tag` it differs per platform, while
+  `--url` is unambiguous. It requires `--tag` or `--url`, and cannot be used with `--min-age-days`.
+  Unlike other `UBI_*` env vars, setting `UBI_SHA256` to the empty string is an error rather than
+  being treated as unset. Requested by GH #84.
+
 ## 0.13.0 - 2026-10-21
 
 - The `ubi` crate no longer declares a minimum supported Rust version (MSRV). It was 1.88. The crate

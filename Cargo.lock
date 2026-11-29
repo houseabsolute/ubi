@@ -2212,6 +2212,7 @@ dependencies = [
  "serde_json",
  "serial_test",
  "sevenz-rust2",
+ "sha2",
  "strum",
  "tempfile",
  "test-log",

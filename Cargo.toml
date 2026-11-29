@@ -42,6 +42,7 @@ serde = { version = "1.0.229", default-features = false, features = ["derive"] }
 serde_json = { version = "1.0.154", default-features = false }
 serial_test = { version = "4.0.1", default-features = false }
 sevenz-rust2 = { version = "0.23.0", default-features = false, features = ["util"] }
+sha2 = { version = "0.11.1", default-features = false }
 strum = { version = "0.28.0", features = ["derive"] }
 tempfile = { version = "3.27.0", default-features = false }
 test-log = { version = "0.2.21", default-features = false }
