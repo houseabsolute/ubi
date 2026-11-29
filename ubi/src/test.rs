@@ -1306,3 +1306,84 @@ async fn min_age_days_picks_exact_threshold() -> Result<()> {
 
     Ok(())
 }
+
+// SHA-256 of "abc", the body served in the bare-file sha256 tests.
+const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+#[test(tokio::test)]
+async fn sha256_match_installs() -> Result<()> {
+    for sha256 in [ABC_SHA256.to_string(), ABC_SHA256.to_uppercase()] {
+        let (res, installed) = install_with_sha256("project", b"abc", &sha256).await?;
+        res?;
+        assert_eq!(installed.as_deref(), Some(&b"abc"[..]), "sha256 {sha256}");
+    }
+    Ok(())
+}
+
+#[test(tokio::test)]
+async fn sha256_mismatch_fails() -> Result<()> {
+    // Mixed case so the test catches the expected digest not being lowercased in the error.
+    let expect = format!("ABCDEF{}", "0".repeat(58));
+    let (res, installed) = install_with_sha256("project", b"abc", &expect).await?;
+    let err = res.unwrap_err().to_string();
+    assert!(err.contains(&expect.to_ascii_lowercase()), "got: {err}");
+    assert!(!err.contains(&expect), "got: {err}");
+    assert!(err.contains(ABC_SHA256), "got: {err}");
+    assert!(installed.is_none());
+    Ok(())
+}
+
+#[test(tokio::test)]
+async fn sha256_is_of_archive_not_exe() -> Result<()> {
+    let archive = std::fs::read("test-data/project.tar.gz")?;
+    // `test-data/project` has the same bytes as the exe inside the archive.
+    let exe = std::fs::read("test-data/project")?;
+
+    let (res, installed) =
+        install_with_sha256("project.tar.gz", &archive, &sha256_hex(&archive)).await?;
+    res?;
+    assert_eq!(
+        installed.as_deref(),
+        Some(&exe[..]),
+        "archive digest installs the exe"
+    );
+
+    let (res, installed) =
+        install_with_sha256("project.tar.gz", &archive, &sha256_hex(&exe)).await?;
+    let err = res.unwrap_err().to_string();
+    assert!(err.contains("SHA-256 mismatch"), "got: {err}");
+    assert!(installed.is_none());
+    Ok(())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    crate::ubi::hex(&Sha256::digest(bytes))
+}
+
+async fn install_with_sha256(
+    file: &str,
+    body: &[u8],
+    sha256: &str,
+) -> Result<(Result<()>, Option<Vec<u8>>)> {
+    let path = format!("/owner/project/releases/download/v1/{file}");
+    let mut server = Server::new_async().await;
+    server
+        .mock("GET", path.as_str())
+        .with_body(body)
+        .create_async()
+        .await;
+    let url = format!("{}{path}", server.url());
+    // Pin Linux so the extension-less `project` exe (bare or in an archive) matches on any host.
+    let platform = platforms::Platform::find("x86_64-unknown-linux-musl").unwrap();
+    let td = tempfile::tempdir()?;
+    let res = UbiBuilder::new()
+        .url(&url)
+        .platform(platform)
+        .install_dir(td.path())
+        .sha256(sha256)
+        .build()?
+        .install_binary()
+        .await;
+    Ok((res, std::fs::read(td.path().join("project")).ok()))
+}

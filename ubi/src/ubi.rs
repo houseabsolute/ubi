@@ -6,7 +6,8 @@ use reqwest::{
     Client, StatusCode,
 };
 use serde::{Deserialize, Serialize};
-use std::{fs::File, io::Write, path::PathBuf};
+use sha2::{Digest, Sha256};
+use std::{fmt::Write as _, fs::File, io::Write, path::PathBuf};
 use tempfile::{tempdir, TempDir};
 use url::Url;
 
@@ -20,6 +21,7 @@ pub struct Ubi<'a> {
     installer: Box<dyn Installer>,
     reqwest_client: Client,
     min_age_days: Option<u32>,
+    sha256: Option<[u8; 32]>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -71,6 +73,7 @@ impl<'a> Ubi<'a> {
         installer: Box<dyn Installer>,
         reqwest_client: Client,
         min_age_days: Option<u32>,
+        sha256: Option<[u8; 32]>,
     ) -> Ubi<'a> {
         Ubi {
             forge,
@@ -79,6 +82,7 @@ impl<'a> Ubi<'a> {
             installer,
             reqwest_client,
             min_age_days,
+            sha256,
         }
     }
 
@@ -96,6 +100,7 @@ impl<'a> Ubi<'a> {
     ///   to increase these).
     /// * Unable to find the requested project.
     /// * Unable to find a match for the platform on which the code is running.
+    /// * The downloaded release file does not match the `sha256` digest you set.
     /// * Unable to unpack/uncompress the downloaded release file.
     /// * Unable to find an executable with the right name in a downloaded archive.
     /// * Unable to write the executable to the specified directory.
@@ -167,6 +172,7 @@ impl<'a> Ubi<'a> {
         archive_path.push(&asset.name);
         debug!("archive path is {}", archive_path.to_string_lossy());
 
+        let mut hasher = self.sha256.map(|_| Sha256::new());
         {
             let mut downloaded_file = File::create(&archive_path).with_context(|| {
                 format!(
@@ -180,9 +186,26 @@ impl<'a> Ubi<'a> {
                     asset.url
                 )
             })? {
+                if let Some(hasher) = hasher.as_mut() {
+                    hasher.update(&c);
+                }
                 downloaded_file.write_all(c.as_ref()).with_context(|| {
                     format!("failed to write chunk to {}", archive_path.display())
                 })?;
+            }
+        }
+
+        if let (Some(expect), Some(hasher)) = (self.sha256, hasher) {
+            let got = hasher.finalize();
+            if got[..] != expect {
+                return Err(anyhow!(
+                    // `{:?}` because the forge controls the name and it may hold control chars.
+                    "SHA-256 mismatch for {:?} downloaded from {}: expected {}, got {}",
+                    asset.name,
+                    asset.url,
+                    hex(&expect),
+                    hex(&got),
+                ));
             }
         }
 
@@ -191,6 +214,13 @@ impl<'a> Ubi<'a> {
             archive_path,
         })
     }
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
 }
 
 #[cfg(test)]

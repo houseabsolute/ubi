@@ -39,6 +39,7 @@ pub struct UbiBuilder<'a> {
     api_base_url: Option<&'a str>,
     forge: Option<ForgeType>,
     min_age_days: Option<u32>,
+    sha256: Option<&'a str>,
 }
 
 impl<'a> UbiBuilder<'a> {
@@ -156,6 +157,19 @@ impl<'a> UbiBuilder<'a> {
         self
     }
 
+    /// Set the expected SHA-256 hex digest of the downloaded release file. This is the digest of
+    /// the archive or file as downloaded, not of the extracted executable. If the downloaded file
+    /// does not match, the install will fail. The digest is of the asset selected for the target
+    /// platform, so with `project` and `tag` it differs per OS/arch, while a `url` is unambiguous.
+    /// The digest is case-insensitive, and leading and trailing whitespace is ignored.
+    ///
+    /// You must set this with `tag` or `url`. You cannot set this with the `min_age_days` option.
+    #[must_use]
+    pub fn sha256(mut self, sha256: &'a str) -> Self {
+        self.sha256 = Some(sha256);
+        self
+    }
+
     /// Set a token to use for API requests. If this is not set, then `ubi` will look for a token in
     /// the appropriate env var:
     ///
@@ -230,8 +244,8 @@ impl<'a> UbiBuilder<'a> {
     /// # Errors
     ///
     /// If you have tried to set incompatible options (setting a `project` or `tag` with a `url`) or
-    /// you have not set required options (one of `project` or `url`), then this method will return
-    /// an error.
+    /// you have not set required options (one of `project` or `url`), or you have set an invalid
+    /// `sha256`, then this method will return an error.
     pub fn build(self) -> Result<Ubi<'a>> {
         if self.project.is_none() && self.url.is_none() {
             return Err(anyhow!("You must set a project or url"));
@@ -258,6 +272,15 @@ impl<'a> UbiBuilder<'a> {
                 return Err(anyhow!(
                     "min_age_days must be a positive number (greater than 0)"
                 ));
+            }
+        }
+        let sha256 = self.sha256.map(parse_sha256).transpose()?;
+        if sha256.is_some() {
+            if self.min_age_days.is_some() {
+                return Err(anyhow!("You cannot set sha256 with min_age_days"));
+            }
+            if self.url.is_none() && self.tag.is_none() {
+                return Err(anyhow!("You cannot set sha256 without a tag or url"));
             }
         }
 
@@ -295,6 +318,7 @@ impl<'a> UbiBuilder<'a> {
             installer,
             reqwest_client()?,
             self.min_age_days,
+            sha256,
         ))
     }
 
@@ -473,6 +497,22 @@ fn reqwest_client() -> Result<Client> {
         .context("failed to build HTTP client")
 }
 
+/// Parses a SHA-256 hex digest, ignoring case and surrounding whitespace.
+fn parse_sha256(sha256: &str) -> Result<[u8; 32]> {
+    let hex = sha256.trim();
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(anyhow!(
+            "Invalid sha256 value {sha256:?}: expected 64 hex characters, got {} bytes",
+            hex.len(),
+        ));
+    }
+    let mut digest = [0; 32];
+    for (i, byte) in digest.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16)?;
+    }
+    Ok(digest)
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -554,5 +594,32 @@ mod test {
             .unwrap_err()
             .to_string()
             .contains("min_age_days must be a positive number"));
+    }
+
+    const SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    #[rstest]
+    #[case::too_short(UbiBuilder::new().project("o/p").tag("v1").sha256(&SHA256[1..]), "expected 64 hex characters")]
+    #[case::too_long(UbiBuilder::new().project("o/p").tag("v1").sha256("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad0"), "expected 64 hex characters")]
+    #[case::not_hex(UbiBuilder::new().project("o/p").tag("v1").sha256("ga7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), "expected 64 hex characters")]
+    #[case::empty(UbiBuilder::new().project("o/p").tag("v1").sha256(""), "expected 64 hex characters")]
+    #[case::whitespace_only(UbiBuilder::new().project("o/p").tag("v1").sha256(" \n"), "expected 64 hex characters")]
+    #[case::sha256sum_line(UbiBuilder::new().project("o/p").tag("v1").sha256("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  p.tar.gz"), "expected 64 hex characters")]
+    #[case::project_without_tag(UbiBuilder::new().project("o/p").sha256(SHA256), "without a tag or url")]
+    // No tag since min_age_days rejects one; the min_age_days check deliberately runs first.
+    #[case::min_age_days(UbiBuilder::new().project("o/p").min_age_days(7).sha256(SHA256), "cannot set sha256 with min_age_days")]
+    fn sha256_validation_errors(#[case] builder: UbiBuilder<'static>, #[case] expect: &str) {
+        let err = builder.build().unwrap_err().to_string();
+        assert!(err.contains(expect), "got: {err}");
+    }
+
+    #[rstest]
+    #[case::project_and_tag(UbiBuilder::new().project("o/p").tag("v1").sha256(SHA256))]
+    #[case::url(UbiBuilder::new().url("https://github.com/o/p/releases/download/v1/p").sha256(SHA256))]
+    #[case::uppercase(UbiBuilder::new().project("o/p").tag("v1").sha256("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"))]
+    #[case::surrounding_whitespace(UbiBuilder::new().project("o/p").tag("v1").sha256(" ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\r\n"))]
+    fn sha256_validation_ok(#[case] builder: UbiBuilder<'static>) {
+        let res = builder.build();
+        assert!(res.is_ok(), "got: {:?}", res.err());
     }
 }

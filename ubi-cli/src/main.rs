@@ -159,6 +159,28 @@ fn cmd() -> Command {
                 )),
             "UBI_MIN_AGE_DAYS",
         ))
+        .arg(
+            Arg::new("sha256")
+                .long("sha256")
+                // Not `env_arg`: an empty `UBI_SHA256` must be an error rather than silently skip
+                // verification. The value parser rejects it during parsing, before clap checks
+                // `requires` and conflicts, so the error names the empty value and not some
+                // other flag.
+                .env("UBI_SHA256")
+                .value_parser(clap::builder::NonEmptyStringValueParser::new())
+                .requires("tag-or-url")
+                .conflicts_with("min-age-days")
+                .help(concat!(
+                    "The SHA-256 hex digest (case-insensitive, surrounding whitespace is",
+                    " ignored) of the downloaded release file",
+                    " (the archive or file as downloaded, not the extracted executable). The",
+                    " install fails if the download does not match. This is the digest of the",
+                    " file ubi picks for the current OS/arch, so with `--project` and `--tag` it",
+                    " differs per platform, while `--url` is unambiguous. This requires `--tag`",
+                    " or `--url`. You cannot pass this with `--min-age-days`. Unlike other env",
+                    " vars, setting `UBI_SHA256` to the empty string is an error.",
+                )),
+        )
         .arg(env_arg(
             Arg::new("matching")
                 .long("matching")
@@ -223,7 +245,16 @@ fn cmd() -> Command {
         .arg(
             Arg::new("self-upgrade")
                 .long("self-upgrade")
-                .conflicts_with_all(["exe", "extract-all", "forge", "in", "project", "tag", "url"])
+                .conflicts_with_all([
+                    "exe",
+                    "extract-all",
+                    "forge",
+                    "in",
+                    "project",
+                    "sha256",
+                    "tag",
+                    "url",
+                ])
                 .action(ArgAction::SetTrue)
                 .help("Use ubi to upgrade to the latest version of ubi."),
         )
@@ -253,6 +284,7 @@ fn cmd() -> Command {
                 .args(["project", "url", "self-upgrade"])
                 .required(true),
         )
+        .group(ArgGroup::new("tag-or-url").args(["tag", "url"]))
         .group(
             ArgGroup::new("log-level")
                 .args(["verbose", "debug", "quiet"]),
@@ -362,6 +394,9 @@ fn make_ubi<'a>(
     if let Some(days) = matches.get_one::<u32>("min-age-days") {
         builder = builder.min_age_days(*days);
     }
+    if let Some(s) = matches.get_one::<String>("sha256") {
+        builder = builder.sha256(s);
+    }
 
     Ok((builder.build()?, None))
 }
@@ -423,6 +458,7 @@ mod tests {
         "UBI_MIN_AGE_DAYS",
         "UBI_PROJECT",
         "UBI_RENAME_EXE",
+        "UBI_SHA256",
         "UBI_TAG",
         "UBI_URL",
     ];
@@ -576,7 +612,11 @@ mod tests {
     #[test]
     #[serial]
     fn empty_env_vars_are_all_unset() {
-        let vars = ALL_ENV_VARS.iter().map(|n| (*n, "")).collect::<Vec<_>>();
+        let vars = ALL_ENV_VARS
+            .iter()
+            .filter(|n| **n != "UBI_SHA256")
+            .map(|n| (*n, ""))
+            .collect::<Vec<_>>();
         let _guard = EnvGuard::new(&vars);
         let matches = cmd()
             .try_get_matches_from(["ubi", "--project", "houseabsolute/precious"])
@@ -596,6 +636,115 @@ mod tests {
             assert_eq!(matches.get_one::<String>(id), None, "{id} is unset");
         }
         assert_eq!(matches.get_one::<u32>("min-age-days"), None);
+    }
+
+    const SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    #[test]
+    #[serial]
+    fn sha256_and_tag_from_env() {
+        let _guard = EnvGuard::new(&[("UBI_SHA256", SHA256), ("UBI_TAG", "v1")]);
+        let matches = cmd()
+            .try_get_matches_from(["ubi", "--project", "o/p"])
+            .unwrap();
+        assert_eq!(
+            matches.get_one::<String>("sha256").map(String::as_str),
+            Some(SHA256),
+        );
+        let res = make_ubi(&matches, Path::new("/ubi"));
+        assert!(res.is_ok(), "got: {:?}", res.err());
+    }
+
+    #[test]
+    #[serial]
+    fn sha256_with_url() {
+        let _guard = EnvGuard::new(&[]);
+        let matches = cmd()
+            .try_get_matches_from([
+                "ubi",
+                "--url",
+                "https://github.com/o/p/releases/download/v1/p.tar.gz",
+                "--sha256",
+                SHA256,
+            ])
+            .unwrap();
+        let res = make_ubi(&matches, Path::new("/ubi"));
+        assert!(res.is_ok(), "got: {:?}", res.err());
+    }
+
+    // The `is_ok` tests above pass even if `make_ubi` never hands the digest to the builder, so
+    // check that an invalid one is rejected by the builder's validation.
+    #[test]
+    #[serial]
+    fn sha256_reaches_the_builder() {
+        let _guard = EnvGuard::new(&[]);
+        let matches = cmd()
+            .try_get_matches_from(["ubi", "--project", "o/p", "--tag", "v1", "--sha256", "abc"])
+            .unwrap();
+        let err = make_ubi(&matches, Path::new("/ubi")).err().unwrap();
+        assert!(
+            err.to_string().contains("expected 64 hex characters"),
+            "got: {err}",
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn empty_sha256_env_is_an_error() {
+        let _guard = EnvGuard::new(&[("UBI_SHA256", "")]);
+        // The cases without a tag would otherwise trip `requires` or a conflict first.
+        for args in [
+            &["--project", "o/p", "--tag", "v1"][..],
+            &["--project", "o/p"][..],
+            &["--project", "o/p", "--min-age-days", "7"][..],
+            &["--self-upgrade"][..],
+        ] {
+            let err = cmd()
+                .try_get_matches_from(std::iter::once("ubi").chain(args.iter().copied()))
+                .unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::InvalidValue,
+                "{args:?}: {err}"
+            );
+            assert!(err.to_string().contains("--sha256"), "{args:?}: {err}");
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn sha256_requires_tag_or_url() {
+        let _guard = EnvGuard::new(&[]);
+        let err = cmd()
+            .try_get_matches_from(["ubi", "--project", "o/p", "--sha256", SHA256])
+            .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    #[serial]
+    fn sha256_conflicts() {
+        let _guard = EnvGuard::new(&[]);
+        for args in [
+            &["--self-upgrade", "--sha256", SHA256][..],
+            &[
+                "--project",
+                "o/p",
+                "--min-age-days",
+                "7",
+                "--sha256",
+                SHA256,
+            ][..],
+        ] {
+            let err = cmd()
+                .try_get_matches_from(std::iter::once("ubi").chain(args.iter().copied()))
+                .unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{args:?}"
+            );
+        }
     }
 
     #[test]
