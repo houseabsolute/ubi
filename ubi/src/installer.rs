@@ -12,19 +12,19 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     fmt::Debug,
-    fs::{self, create_dir_all, File},
-    io::{self, BufRead, BufReader, Read},
+    fs::{self, create_dir_all, File, Permissions},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
 };
 use strum::IntoEnumIterator;
-use tempfile::{tempdir, NamedTempFile, TempDir};
+use tempfile::{tempdir, NamedTempFile, PersistError, TempDir};
 use walkdir::WalkDir;
 use xz2::read::XzDecoder;
 use zip::ZipArchive;
 use zstd::stream::read::Decoder as ZstdDecoder;
 
 #[cfg(target_family = "unix")]
-use std::fs::{set_permissions, Permissions};
+use std::fs::set_permissions;
 #[cfg(target_family = "unix")]
 use std::os::unix::fs::PermissionsExt;
 
@@ -681,47 +681,142 @@ impl ExeInstaller {
 // symlink at the install path to whatever the link points to. A failed write also leaves the old
 // file in place. The temp file must be in the same directory so the rename stays on one filesystem.
 fn replace_file(install_path: &Path, reader: &mut impl Read) -> Result<()> {
-    let temp = write_temp_file_next_to(install_path, reader)?;
-    move_temp_file_into_place(temp, install_path)
+    let Some(mut temp) = temp_file_next_to(install_path)? else {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(install_path)
+            .with_context(|| {
+                format!(
+                    "could not create a file in the directory for {}, and failed to open it for \
+                     writing",
+                    install_path.display()
+                )
+            })?;
+        return write_content(reader, &mut file, install_path);
+    };
+    write_content(reader, temp.as_file_mut(), install_path)?;
+    move_temp_file_into_place(temp, install_path, None)
 }
 
 // This replaces the file at `to` the same way. On Unix, like `fs::copy`, it gives the new file the
 // permissions of the file at `from`. On Windows, `NamedTempFile::persist` clears the read-only
 // attribute, which is fine, since a read-only file would stop the next install from replacing it.
 fn copy_file_into_place(from: &Path, to: &Path) -> Result<()> {
+    let Some(mut temp) = temp_file_next_to(to)? else {
+        fs::copy(from, to)?;
+        return Ok(());
+    };
     let mut source = open_file(from)?;
     let permissions = source
         .metadata()
         .with_context(|| format!("failed to read the metadata for {}", from.display()))?
         .permissions();
-    let temp = write_temp_file_next_to(to, &mut source)?;
-    temp.as_file()
-        .set_permissions(permissions)
-        .with_context(|| format!("failed to set the permissions for {}", to.display()))?;
-    move_temp_file_into_place(temp, to)
+    write_content(&mut source, temp.as_file_mut(), to)?;
+    move_temp_file_into_place(temp, to, Some(permissions))
 }
 
-fn write_temp_file_next_to(path: &Path, reader: &mut impl Read) -> Result<NamedTempFile> {
+// Creating the temp file needs write access to the directory. Writing into the old file only needs
+// write access to that file, so a user who owns a file in a directory they can't write to, like
+// `/usr/local/bin`, could upgrade it before we started replacing files. So when we can't create the
+// temp file but there is a regular file at `path`, we return `None` and the caller writes into that
+// file instead. We don't do this for a symlink, since we'd write to whatever it points to.
+fn temp_file_next_to(path: &Path) -> Result<Option<NamedTempFile>> {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let mut temp = NamedTempFile::new_in(dir)
-        .with_context(|| format!("failed to create a temp file in {}", dir.display()))?;
-    // We write to the `File` itself so that a copy from another file can use the fast path that
-    // `io::copy` has for copying from one file to another.
-    std::io::copy(reader, temp.as_file_mut())
-        .with_context(|| format!("failed to write content for {}", path.display()))?;
-    Ok(temp)
+    match NamedTempFile::new_in(dir) {
+        Ok(temp) => Ok(Some(temp)),
+        Err(e)
+            if e.kind() == io::ErrorKind::PermissionDenied
+                && fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) =>
+        {
+            debug!(
+                "cannot create a temp file in {} ({e}), so we will write into {}",
+                dir.display(),
+                path.display(),
+            );
+            Ok(None)
+        }
+        Err(e) => {
+            Err(e).with_context(|| format!("failed to create a temp file in {}", dir.display()))
+        }
+    }
 }
 
-fn move_temp_file_into_place(temp: NamedTempFile, path: &Path) -> Result<()> {
-    temp.persist(path).with_context(|| {
+// We write to a `File` so that a copy from another file can use the fast path that `io::copy` has
+// for copying from one file to another.
+fn write_content(reader: &mut impl Read, file: &mut File, path: &Path) -> Result<()> {
+    std::io::copy(reader, file)
+        .with_context(|| format!("failed to write content for {}", path.display()))?;
+    Ok(())
+}
+
+// When `permissions` is set, the file at `path` ends up with them. Otherwise the caller sets the
+// permissions it wants afterwards.
+fn move_temp_file_into_place(
+    temp: NamedTempFile,
+    path: &Path,
+    permissions: Option<Permissions>,
+) -> Result<()> {
+    if let Some(permissions) = &permissions {
+        temp.as_file()
+            .set_permissions(permissions.clone())
+            .with_context(|| format!("failed to set the permissions for {}", path.display()))?;
+    }
+
+    let Err(PersistError { error, file: temp }) = temp.persist(path) else {
+        return Ok(());
+    };
+    if !can_write_into_old_file_after(&error, path) {
+        return Err(error).with_context(|| {
+            format!(
+                "failed to move the new file into place at {}",
+                path.display()
+            )
+        });
+    }
+
+    debug!(
+        "cannot move the new file into place at {} ({error}), so we will write into it",
+        path.display(),
+    );
+    write_temp_file_into(temp, path, permissions).with_context(|| {
         format!(
-            "failed to move the new file into place at {}",
+            "failed to move the new file into place at {} ({error}), and failed to write into it",
             path.display()
         )
-    })?;
+    })
+}
+
+// The rename can fail even when we could create the temp file. A file that is bind-mounted into a
+// container on its own is a mount point, and renaming over one fails with `EBUSY`. Writing into
+// the old file is the only way to install there, and it worked before we started replacing files,
+// so we fall back to that. We don't do it for any other error, since writing into the old file
+// can leave it broken if the write fails, and for other errors we'd rather leave the old file
+// alone. As in `temp_file_next_to`, we don't do this for a symlink, since we'd write to whatever
+// it points to.
+fn can_write_into_old_file_after(rename_error: &io::Error, path: &Path) -> bool {
+    cfg!(target_family = "unix")
+        && rename_error.kind() == io::ErrorKind::ResourceBusy
+        && fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
+fn write_temp_file_into(
+    mut temp: NamedTempFile,
+    path: &Path,
+    permissions: Option<Permissions>,
+) -> Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)?;
+    temp.as_file_mut().seek(SeekFrom::Start(0))?;
+    write_content(temp.as_file_mut(), &mut file, path)?;
+    if let Some(permissions) = permissions {
+        file.set_permissions(permissions)?;
+    }
     Ok(())
 }
 
@@ -2083,6 +2178,56 @@ mod tests {
         let meta = install_path.symlink_metadata()?;
         assert!(!meta.file_type().is_symlink());
         assert_eq!(meta.permissions().mode() & 0o777, 0o755);
+
+        Ok(())
+    }
+
+    // Every format should fall back to writing into the old file when we can't write to its
+    // directory. See `temp_file_next_to`. Root can always write to the directory, so as root this
+    // only checks that the file is replaced.
+    #[cfg(target_family = "unix")]
+    #[rstest]
+    #[case("test-data/project.7z")]
+    #[case("test-data/project.bz2")]
+    #[case("test-data/project.gz")]
+    #[case("test-data/project.tar.gz")]
+    #[case("test-data/project.xz")]
+    #[case("test-data/project.zip")]
+    #[case("test-data/project.zst")]
+    #[case("test-data/project")]
+    fn exe_installer_writes_into_the_file_when_the_dir_is_read_only(
+        #[case] archive_path: &str,
+    ) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let dir = td.path().join("bin");
+        create_dir_all(&dir)?;
+        let install_path = dir.join("project");
+        fs::write(&install_path, "old")?;
+        fs::set_permissions(&dir, Permissions::from_mode(0o555))?;
+
+        let installer = ExeInstaller::new(
+            install_path.clone(),
+            false,
+            false,
+            "project".to_string(),
+            false,
+        );
+        let res = installer.install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path: PathBuf::from(archive_path),
+        });
+        fs::set_permissions(&dir, Permissions::from_mode(0o755))?;
+        res?;
+
+        assert_ne!(fs::read_to_string(&install_path)?, "old");
+        assert_eq!(install_path.metadata()?.permissions().mode() & 0o777, 0o755);
+        assert_eq!(
+            fs::read_dir(&dir)?.count(),
+            1,
+            "no temp file is left behind"
+        );
 
         Ok(())
     }
@@ -3688,6 +3833,208 @@ mod tests {
             "{err}",
         );
         assert!(outside.join("current").is_dir());
+
+        Ok(())
+    }
+
+    // Replacing a file needs write access to its directory. A user can own a file in a directory
+    // they can't write to, like `/usr/local/bin`, and upgrading it used to work, so we fall back to
+    // writing into the file. Root can always write to the directory, so as root this only checks
+    // that the file is replaced.
+    #[cfg(target_family = "unix")]
+    #[rstest]
+    #[case::replace_file(false)]
+    #[case::copy_file_into_place(true)]
+    fn writes_into_the_file_when_the_dir_is_read_only(#[case] copy: bool) -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let source = td.path().join("source");
+        fs::write(&source, "new")?;
+        fs::set_permissions(&source, Permissions::from_mode(0o755))?;
+
+        let dir = td.path().join("bin");
+        create_dir_all(&dir)?;
+        let tool = dir.join("tool");
+        // The old file is longer than the new one, so we can see that it was cut to the new length.
+        fs::write(&tool, "old and longer")?;
+        fs::set_permissions(&dir, Permissions::from_mode(0o555))?;
+
+        let res = if copy {
+            copy_file_into_place(&source, &tool)
+        } else {
+            replace_file(&tool, &mut open_file(&source)?)
+        };
+        fs::set_permissions(&dir, Permissions::from_mode(0o755))?;
+        res?;
+
+        assert_eq!(fs::read_to_string(&tool)?, "new");
+        if copy {
+            assert_eq!(tool.metadata()?.permissions().mode() & 0o777, 0o755);
+        }
+        assert_eq!(
+            fs::read_dir(&dir)?.count(),
+            1,
+            "no temp file is left behind"
+        );
+
+        Ok(())
+    }
+
+    // Renaming over a file that is bind-mounted into a container fails with `EBUSY`, and then we
+    // write into the file. We can't mount anything here, so we check the pieces on their own.
+    #[cfg(target_family = "unix")]
+    #[rstest]
+    #[case::busy_and_a_file(io::ErrorKind::ResourceBusy, "file", true)]
+    #[case::busy_and_a_symlink(io::ErrorKind::ResourceBusy, "link", false)]
+    #[case::busy_and_nothing_there(io::ErrorKind::ResourceBusy, "missing", false)]
+    #[case::another_error(io::ErrorKind::PermissionDenied, "file", false)]
+    fn can_write_into_old_file_after_a_failed_rename(
+        #[case] kind: io::ErrorKind,
+        #[case] name: &str,
+        #[case] expect: bool,
+    ) -> Result<()> {
+        let td = tempdir()?;
+        fs::write(td.path().join("file"), "old")?;
+        symlink(td.path().join("file"), td.path().join("link"))?;
+
+        assert_eq!(
+            can_write_into_old_file_after(&io::Error::from(kind), &td.path().join(name)),
+            expect,
+        );
+
+        Ok(())
+    }
+
+    #[cfg(target_family = "unix")]
+    #[rstest]
+    #[case::without_permissions(None, 0o644)]
+    #[case::with_permissions(Some(0o755), 0o755)]
+    fn write_temp_file_into_replaces_the_content(
+        #[case] mode: Option<u32>,
+        #[case] expect_mode: u32,
+    ) -> Result<()> {
+        let td = tempdir()?;
+        let tool = td.path().join("tool");
+        // The old file is longer than the new one, so we can see that it was cut to the new length.
+        fs::write(&tool, "old and longer")?;
+        fs::set_permissions(&tool, Permissions::from_mode(0o644))?;
+
+        let mut temp = NamedTempFile::new_in(td.path())?;
+        temp.write_all(b"new")?;
+        write_temp_file_into(temp, &tool, mode.map(Permissions::from_mode))?;
+
+        assert_eq!(fs::read_to_string(&tool)?, "new");
+        assert_eq!(tool.metadata()?.permissions().mode() & 0o777, expect_mode);
+        assert_eq!(
+            fs::read_dir(td.path())?.count(),
+            1,
+            "no temp file is left behind"
+        );
+
+        Ok(())
+    }
+
+    // For any other rename error we leave the old file alone, since writing into it can leave it
+    // broken. We make the dir read-only once the temp file exists, so the rename fails. Root can
+    // always rename the file, so as root this only checks that the file is replaced. We find out
+    // whether we can write to the dir by trying, and not from the result, since writing into the
+    // old file by mistake would also give us no error.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn leaves_the_old_file_alone_when_the_rename_is_not_allowed() -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let dir = td.path().join("bin");
+        create_dir_all(&dir)?;
+        let tool = dir.join("tool");
+        fs::write(&tool, "old")?;
+
+        let mut temp = NamedTempFile::new_in(&dir)?;
+        temp.write_all(b"new")?;
+        fs::set_permissions(&dir, Permissions::from_mode(0o555))?;
+
+        let probe = dir.join("probe");
+        let can_write_to_dir = File::create(&probe).is_ok();
+        if can_write_to_dir {
+            fs::remove_file(&probe)?;
+        }
+
+        let res = move_temp_file_into_place(temp, &tool, None);
+        fs::set_permissions(&dir, Permissions::from_mode(0o755))?;
+
+        if can_write_to_dir {
+            res?;
+            assert_eq!(fs::read_to_string(&tool)?, "new");
+        } else {
+            assert!(res.is_err());
+            assert_eq!(fs::read_to_string(&tool)?, "old");
+        }
+
+        Ok(())
+    }
+
+    // When we can write to neither the dir nor the file, the error should say both, since the dir
+    // is usually the problem.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn replace_file_error_names_the_dir_and_the_file() -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let dir = td.path().join("bin");
+        create_dir_all(&dir)?;
+        let tool = dir.join("tool");
+        fs::write(&tool, "old")?;
+        fs::set_permissions(&tool, Permissions::from_mode(0o444))?;
+        fs::set_permissions(&dir, Permissions::from_mode(0o555))?;
+
+        let res = replace_file(&tool, &mut &b"new"[..]);
+        fs::set_permissions(&dir, Permissions::from_mode(0o755))?;
+
+        // Root can write anywhere, so there's no error to check.
+        if let Err(e) = res {
+            assert_eq!(
+                format!("{e}"),
+                format!(
+                    "could not create a file in the directory for {}, and failed to open it for \
+                     writing",
+                    tool.display()
+                ),
+            );
+        }
+
+        Ok(())
+    }
+
+    // With a link at the install path, writing into the file would write to whatever the link
+    // points to, so we don't fall back to that.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn does_not_write_through_a_symlink_when_the_dir_is_read_only() -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let outside = td.path().join("outside");
+        fs::write(&outside, "outside")?;
+
+        let dir = td.path().join("bin");
+        create_dir_all(&dir)?;
+        let tool = dir.join("tool");
+        symlink(&outside, &tool)?;
+        fs::set_permissions(&dir, Permissions::from_mode(0o555))?;
+
+        let res = replace_file(&tool, &mut &b"new"[..]);
+        fs::set_permissions(&dir, Permissions::from_mode(0o755))?;
+
+        assert_eq!(fs::read_to_string(&outside)?, "outside");
+        if res.is_err() {
+            assert!(fs::symlink_metadata(&tool)?.file_type().is_symlink());
+        } else {
+            // As root, we can write to the dir, so the link is replaced.
+            assert_eq!(fs::read_to_string(&tool)?, "new");
+        }
 
         Ok(())
     }
