@@ -264,7 +264,8 @@ use std::io::IsTerminal;
 )]
 pub enum ColorChoice {
     /// Colorize output when stderr is a terminal and the `NO_COLOR` environment variable is not
-    /// set to a value that asks us to disable color. See [`no_color_is_set`] for what counts.
+    /// set to a value that asks us to disable color. Any value other than an empty string or `0`
+    /// disables color.
     #[strum(serialize = "auto")]
     #[default]
     Auto,
