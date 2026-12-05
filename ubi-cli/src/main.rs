@@ -1,9 +1,12 @@
 use anyhow::{anyhow, Context, Result};
-use clap::ArgMatches;
+use clap::{builder::Resettable, ArgMatches};
+use clap_complete_command::Shell;
 use cmd::cmd;
 use log::{debug, error};
 use std::{
     env,
+    ffi::OsString,
+    io::{self, Write},
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -13,12 +16,25 @@ mod cmd;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let cmd = cmd();
-    let matches = cmd.get_matches();
+    let matches = match completion_matches(env::args_os()) {
+        Ok(Some(m)) => m,
+        Ok(None) => cmd().get_matches(),
+        Err(e) => e.exit(),
+    };
     let res = init_logger_from_matches(&matches);
     if let Err(e) = res {
         eprintln!("Error creating logger: {e:?}");
         std::process::exit(126);
+    }
+
+    if let Some(shell) = matches.get_one::<Shell>("completion") {
+        match generate_completions(*shell) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                error!("could not write completion script: {e:?}");
+                std::process::exit(127);
+            }
+        }
     }
 
     let status = match make_ubi(&matches, env::current_exe) {
@@ -29,6 +45,35 @@ async fn main() {
         }
     };
     std::process::exit(status);
+}
+
+// People run `ubi --completion <shell>` from the same shell config that exports their `UBI_*`
+// env vars. clap treats an arg set from its env var the same as one given on the command line,
+// so those vars would conflict with `--completion`, or need `--project`, and the shell would
+// get an error instead of a script. Nothing is installed here, so those settings don't matter.
+// When `--completion` is on the command line, we parse with every env var detached. That
+// includes `UBI_COLOR`, so only `--color` sets the color for this call. An error from that parse
+// is returned as is, so that it only names things the user typed. Without `--completion`, we
+// return `None` and leave everything to the normal parse.
+fn completion_matches<I, T>(args: I) -> Result<Option<ArgMatches>, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString>,
+{
+    let args = args.into_iter().map(Into::into).collect::<Vec<OsString>>();
+    // No arg takes a value that starts with a hyphen, so this can only be the flag itself.
+    let has_completion = args.iter().skip(1).any(|a| {
+        a.to_str()
+            .is_some_and(|a| a == "--completion" || a.starts_with("--completion="))
+    });
+    if !has_completion {
+        return Ok(None);
+    }
+
+    cmd()
+        .mut_args(|arg| arg.env(Resettable::Reset))
+        .try_get_matches_from(args)
+        .map(Some)
 }
 
 // Finding the current exe can fail, for example on Linux when `/proc` is not mounted. Only
@@ -239,6 +284,23 @@ impl OldExe {
     }
 }
 
+fn generate_completions(shell: Shell) -> io::Result<()> {
+    let buf: &[u8] = match shell {
+        Shell::Bash => include_bytes!(concat!(env!("OUT_DIR"), "/ubi.bash")),
+        Shell::Carapace => include_bytes!(concat!(env!("OUT_DIR"), "/ubi.yaml")),
+        Shell::Elvish => include_bytes!(concat!(env!("OUT_DIR"), "/ubi.elv")),
+        Shell::Fish => include_bytes!(concat!(env!("OUT_DIR"), "/ubi.fish")),
+        Shell::Nu => include_bytes!(concat!(env!("OUT_DIR"), "/ubi.nu")),
+        Shell::PowerShell => include_bytes!(concat!(env!("OUT_DIR"), "/_ubi.ps1")),
+        Shell::Zsh => include_bytes!(concat!(env!("OUT_DIR"), "/_ubi")),
+        // `Shell` is non-exhaustive, so a newer `clap_complete_command` can add a shell that has
+        // no arm here. We panic for that instead of telling the compiler it can't happen, which
+        // would be undefined behavior.
+        _ => unreachable!("there is no completion script for {shell:?}"),
+    };
+    io::stdout().write_all(buf)
+}
+
 pub(crate) fn init_logger_from_matches(matches: &ArgMatches) -> Result<()> {
     let level = if matches.get_flag("debug") {
         log::LevelFilter::Debug
@@ -264,6 +326,109 @@ mod tests {
     use super::*;
     use crate::cmd::tests::EnvGuard;
     use serial_test::serial;
+
+    // A setting in the environment must not break `--completion`, even one that would conflict
+    // with it, or need `--project`, if it were given as a flag.
+    #[rstest::rstest]
+    #[case::none(&[])]
+    #[case::project_and_more(&[
+        ("UBI_PROJECT", "houseabsolute/precious"),
+        ("UBI_TAG", "v1.2.3"),
+        ("UBI_IN", "/usr/local/bin"),
+        ("UBI_EXE", "precious"),
+        ("UBI_RENAME_EXE", "prec"),
+        ("UBI_MATCHING", "musl"),
+        ("UBI_MATCHING_REGEX", "musl$"),
+        ("UBI_FORGE", "gitlab"),
+        ("UBI_API_BASE_URL", "https://example.com/api/v4"),
+        ("UBI_SEND_TOKEN_TO_ASSET_LINKS", "1"),
+        ("UBI_COLOR", "never"),
+    ])]
+    #[case::url(&[
+        ("UBI_URL", "https://example.com/some/file.tar.gz"),
+        ("UBI_EXTRACT_ALL", "1"),
+    ])]
+    #[case::min_age_days_without_project(&[("UBI_MIN_AGE_DAYS", "7")])]
+    #[case::tag_without_project(&[("UBI_TAG", "v1.2.3")])]
+    #[case::invalid_values(&[("UBI_MIN_AGE_DAYS", "soon"), ("UBI_COLOR", "sometimes")])]
+    #[serial]
+    fn completion_ignores_env_vars(#[case] env: &[(&str, &str)]) {
+        let _guard = EnvGuard::new(env);
+        for args in [
+            &["ubi", "--completion", "fish"][..],
+            &["ubi", "--completion=fish", "--quiet", "--color", "always"],
+        ] {
+            let matches = completion_matches(args.iter().copied())
+                .unwrap_or_else(|e| panic!("{args:?} should parse: {e}"))
+                .expect("--completion was passed");
+            assert!(matches!(
+                matches.get_one::<Shell>("completion"),
+                Some(Shell::Fish),
+            ));
+        }
+    }
+
+    // When the command line itself is wrong, the error must be about what the user typed. The
+    // normal parse would name the env vars' args too, or report them instead of the real mistake.
+    #[rstest::rstest]
+    #[case::conflicting_flag(
+        &["--in", "/usr/local/bin"],
+        clap::error::ErrorKind::ArgumentConflict,
+        "--in",
+    )]
+    #[case::two_log_levels(
+        &["--verbose", "--debug"],
+        clap::error::ErrorKind::ArgumentConflict,
+        "--debug",
+    )]
+    #[case::unknown_flag(&["--nope"], clap::error::ErrorKind::UnknownArgument, "--nope")]
+    #[serial]
+    fn completion_errors_ignore_env_vars(
+        #[case] args: &[&str],
+        #[case] kind: clap::error::ErrorKind,
+        #[case] names: &str,
+    ) {
+        let _guard = EnvGuard::new(&[
+            ("UBI_PROJECT", "houseabsolute/precious"),
+            ("UBI_TAG", "v1.2.3"),
+            ("UBI_MIN_AGE_DAYS", "soon"),
+            ("UBI_COLOR", "sometimes"),
+        ]);
+        let err = completion_matches(["ubi", "--completion", "fish"].iter().chain(args).copied())
+            .unwrap_err();
+        assert_eq!(err.kind(), kind);
+        // The usage text after the first line names `--project` for every error.
+        let message = err
+            .to_string()
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        assert!(message.contains(names), "{names} is not in: {message}");
+        for arg in ["--project", "--tag", "--min-age-days", "--color"] {
+            assert!(!message.contains(arg), "{arg} is in: {message}");
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn completion_with_an_unknown_shell_is_an_error() {
+        let _guard = EnvGuard::new(&[]);
+        let err = completion_matches(["ubi", "--completion", "nope"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
+    }
+
+    // These are left to the normal parse, which reads the env vars.
+    #[rstest::rstest]
+    #[case::install(&["ubi", "--project", "houseabsolute/precious"])]
+    #[case::self_upgrade(&["ubi", "--self-upgrade"])]
+    #[case::no_args(&["ubi"])]
+    #[case::help(&["ubi", "--help"])]
+    #[serial]
+    fn completion_matches_is_none_for(#[case] args: &[&str]) {
+        let _guard = EnvGuard::new(&[]);
+        assert!(completion_matches(args.iter().copied()).unwrap().is_none());
+    }
 
     // On Windows we move the running exe aside before the upgrade. If the upgrade fails, the user
     // must still have a working ubi, so we move the old exe back.

@@ -1,4 +1,5 @@
 use clap::{builder::BoolishValueParser, Arg, ArgAction, ArgGroup, Command};
+use clap_complete_command::Shell;
 use std::env;
 use strum::VariantNames;
 use ubi::{ColorChoice, ForgeType};
@@ -211,6 +212,7 @@ pub(crate) fn cmd() -> Command {
                 .long("self-upgrade")
                 .conflicts_with_all([
                     "api-base-url",
+                    "completion",
                     "exe",
                     "extract-all",
                     "forge",
@@ -228,6 +230,31 @@ pub(crate) fn cmd() -> Command {
                     "Use ubi to upgrade to the latest version of ubi. You can pass",
                     " `--min-age-days` with this, but not flags that choose what to install or",
                     " where.",
+                )),
+        )
+        .arg(
+            Arg::new("completion")
+                .long("completion")
+                .conflicts_with_all([
+                    "api-base-url",
+                    "exe",
+                    "extract-all",
+                    "forge",
+                    "in",
+                    "matching",
+                    "matching-regex",
+                    "min-age-days",
+                    "project",
+                    "rename-exe-to",
+                    "self-upgrade",
+                    "send-token-to-asset-links",
+                    "tag",
+                    "url",
+                ])
+                .value_parser(clap::builder::EnumValueParser::<Shell>::new())
+                .help(concat!(
+                    "Generate the completion script for the specified shell. You cannot pass",
+                    " flags that choose what to install or where with this.",
                 )),
         )
         .arg(
@@ -253,7 +280,7 @@ pub(crate) fn cmd() -> Command {
         )
         .group(
             ArgGroup::new("require one of")
-                .args(["project", "url", "self-upgrade"])
+                .args(["project", "url", "self-upgrade", "completion"])
                 .required(true),
         )
         .group(
@@ -662,6 +689,46 @@ pub(crate) mod tests {
         let _guard = EnvGuard::new(&[("UBI_MATCHING", "musl")]);
         let err = cmd()
             .try_get_matches_from(["ubi", "--self-upgrade"])
+            .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    #[serial]
+    fn completion_takes_a_shell() {
+        let _guard = EnvGuard::new(&[]);
+        let matches = cmd()
+            .try_get_matches_from(["ubi", "--completion", "fish"])
+            .unwrap();
+        assert!(matches!(
+            matches.get_one::<Shell>("completion"),
+            Some(Shell::Fish),
+        ));
+    }
+
+    // `--completion` only prints a script and installs nothing, so we reject every flag that
+    // chooses what to install or where, instead of ignoring it. Only flags are rejected. For
+    // `--completion`, `main` parses with the env vars detached.
+    #[rstest::rstest]
+    #[case::api_base_url(&["--api-base-url", "https://example.com"])]
+    #[case::exe(&["--exe", "foo"])]
+    #[case::extract_all(&["--extract-all"])]
+    #[case::forge(&["--forge", "gitlab"])]
+    #[case::in_dir(&["--in", "/usr/local/bin"])]
+    #[case::matching(&["--matching", "musl"])]
+    #[case::matching_regex(&["--matching-regex", "x"])]
+    #[case::min_age_days(&["--min-age-days", "7"])]
+    #[case::project(&["--project", "houseabsolute/precious"])]
+    #[case::rename_exe(&["--rename-exe", "foo"])]
+    #[case::self_upgrade(&["--self-upgrade"])]
+    #[case::send_token_to_asset_links(&["--send-token-to-asset-links"])]
+    #[case::tag(&["--tag", "v1.2.3"])]
+    #[case::url(&["--url", "https://example.com/some/file.tar.gz"])]
+    #[serial]
+    fn completion_conflicts_with(#[case] args: &[&str]) {
+        let _guard = EnvGuard::new(&[]);
+        let err = cmd()
+            .try_get_matches_from(["ubi", "--completion", "fish"].iter().chain(args))
             .unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
