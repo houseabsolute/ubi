@@ -78,6 +78,10 @@
   Tarball installs removed the old file before they wrote the new one, so a failed install could
   leave no file or a partial one. Now a failed write leaves the old file in place. This means the
   new file is owned by the user running `ubi`, and it no longer shares hard links with other paths.
+- Fixed a bug where `--extract-all` wrote into existing files instead of replacing them. On Unix,
+  installing again failed if a file from the last install was read-only, and on Linux it failed if
+  an executable from the last install was running. Now each file is replaced, the same way a single
+  executable is, so installed files no longer share hard links with other paths.
 - Fixed some case-sensitive name matching. On Windows, with `--exe Foo` and an archive that held
   `Foo-cli.exe` before `Foo.exe`, `ubi` installed `Foo-cli.exe`. Matching the `--exe` name to an
   archive member on Windows now ignores case everywhere. Also, file extensions are now matched

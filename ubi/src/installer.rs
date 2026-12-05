@@ -681,18 +681,45 @@ impl ExeInstaller {
 // symlink at the install path to whatever the link points to. A failed write also leaves the old
 // file in place. The temp file must be in the same directory so the rename stays on one filesystem.
 fn replace_file(install_path: &Path, reader: &mut impl Read) -> Result<()> {
-    let dir = install_path
+    let temp = write_temp_file_next_to(install_path, reader)?;
+    move_temp_file_into_place(temp, install_path)
+}
+
+// This replaces the file at `to` the same way. On Unix, like `fs::copy`, it gives the new file the
+// permissions of the file at `from`. On Windows, `NamedTempFile::persist` clears the read-only
+// attribute, which is fine, since a read-only file would stop the next install from replacing it.
+fn copy_file_into_place(from: &Path, to: &Path) -> Result<()> {
+    let mut source = open_file(from)?;
+    let permissions = source
+        .metadata()
+        .with_context(|| format!("failed to read the metadata for {}", from.display()))?
+        .permissions();
+    let temp = write_temp_file_next_to(to, &mut source)?;
+    temp.as_file()
+        .set_permissions(permissions)
+        .with_context(|| format!("failed to set the permissions for {}", to.display()))?;
+    move_temp_file_into_place(temp, to)
+}
+
+fn write_temp_file_next_to(path: &Path, reader: &mut impl Read) -> Result<NamedTempFile> {
+    let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut temp = NamedTempFile::new_in(dir)
         .with_context(|| format!("failed to create a temp file in {}", dir.display()))?;
-    std::io::copy(reader, &mut temp)
-        .with_context(|| format!("failed to write content for {}", install_path.display()))?;
-    temp.persist(install_path).with_context(|| {
+    // We write to the `File` itself so that a copy from another file can use the fast path that
+    // `io::copy` has for copying from one file to another.
+    std::io::copy(reader, temp.as_file_mut())
+        .with_context(|| format!("failed to write content for {}", path.display()))?;
+    Ok(temp)
+}
+
+fn move_temp_file_into_place(temp: NamedTempFile, path: &Path) -> Result<()> {
+    temp.persist(path).with_context(|| {
         format!(
             "failed to move the new file into place at {}",
-            install_path.display()
+            path.display()
         )
     })?;
     Ok(())
@@ -994,8 +1021,9 @@ impl ArchiveInstaller {
                     full_path.display(),
                     target_path.display(),
                 );
-                // The entry may have been a link in an earlier install. Copying onto a link would
-                // write to whatever it points to, so we remove the link first.
+                // The entry may have been a link in an earlier install. On Unix, renaming the new
+                // file over the link replaces the link and not what it points to, but we remove
+                // the link first so we don't depend on how each platform handles that.
                 if fs::symlink_metadata(&target_path).is_ok_and(|m| m.file_type().is_symlink()) {
                     debug!("removing the old symlink at {}", target_path.display());
                     fs::remove_file(&target_path).with_context(|| {
@@ -1006,7 +1034,7 @@ impl ArchiveInstaller {
                     })?;
                 }
                 remove_empty_dir_in_the_way(&target_path)?;
-                fs::copy(full_path, &target_path).with_context(|| {
+                copy_file_into_place(full_path, &target_path).with_context(|| {
                     format!(
                         "failed to copy file from {} to {}",
                         full_path.display(),
@@ -1404,15 +1432,13 @@ fn copy_symlink(from: &Path, to: &Path) -> Result<()> {
             .with_context(|| format!("failed to create directory at {}", to.display()));
     }
     remove_empty_dir_in_the_way(to)?;
-    fs::copy(from, to)
-        .with_context(|| {
-            format!(
-                "failed to copy file from {} to {}",
-                from.display(),
-                to.display()
-            )
-        })
-        .map(|_| ())
+    copy_file_into_place(from, to).with_context(|| {
+        format!(
+            "failed to copy file from {} to {}",
+            from.display(),
+            to.display()
+        )
+    })
 }
 
 // Older versions of ubi installed a link to a directory as an empty directory, so a reinstall
@@ -1661,7 +1687,7 @@ mod tests {
     use rstest::rstest;
     use std::io::Write;
     #[cfg(target_family = "unix")]
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
     use tempfile::tempdir;
 
     #[test]
@@ -3662,6 +3688,68 @@ mod tests {
             "{err}",
         );
         assert!(outside.join("current").is_dir());
+
+        Ok(())
+    }
+
+    // We replace each file instead of writing into it. Writing into a read-only file from an
+    // earlier install fails, and on Linux writing into a running executable fails with `Text file
+    // busy`.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn archive_installer_replaces_a_read_only_file_on_reinstall() -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join("project.tar.gz");
+        write_archive(&archive_path, &[])?;
+
+        let install_root = td.path().join("installed");
+        create_dir_all(install_root.join("bin"))?;
+        let tool = install_root.join("bin").join("tool");
+        fs::write(&tool, "old")?;
+        fs::set_permissions(&tool, Permissions::from_mode(0o444))?;
+        // Root can write into a read-only file, so we also check that the file was replaced.
+        let old_inode = tool.metadata()?.ino();
+
+        let installer = ArchiveInstaller::new(install_root.clone());
+        installer.install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path,
+        })?;
+
+        assert_eq!(fs::read_to_string(&tool)?, "abc");
+        assert_eq!(tool.metadata()?.permissions().mode() & 0o777, 0o755);
+        assert_ne!(tool.metadata()?.ino(), old_inode);
+
+        Ok(())
+    }
+
+    // Replacing the file also means we don't write through a hard link to it.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn archive_installer_does_not_write_through_a_hard_link() -> Result<()> {
+        crate::test_log::init_logging();
+
+        let td = tempdir()?;
+        let archive_path = td.path().join("project.tar.gz");
+        write_archive(&archive_path, &[])?;
+
+        let install_root = td.path().join("installed");
+        create_dir_all(install_root.join("bin"))?;
+        let tool = install_root.join("bin").join("tool");
+        fs::write(&tool, "old")?;
+        let other = td.path().join("other");
+        fs::hard_link(&tool, &other)?;
+
+        let installer = ArchiveInstaller::new(install_root.clone());
+        installer.install(&Download {
+            _temp_dir: tempdir()?,
+            archive_path,
+        })?;
+
+        assert_eq!(fs::read_to_string(&tool)?, "abc");
+        assert_eq!(fs::read_to_string(&other)?, "old");
 
         Ok(())
     }
