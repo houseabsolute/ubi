@@ -3,8 +3,9 @@ use lazy_regex::{regex, Lazy};
 use regex::Regex;
 use std::sync::LazyLock;
 
+// 32-bit ARM Android targets put the ABI right after the OS, as in `armv7-linux-androideabi`.
 pub(crate) fn android_re() -> &'static Lazy<Regex> {
-    regex!(r"(?i:(?:\b|_)android(?:\b|_))")
+    regex!(r"(?i:(?:\b|_)android(?:eabi)?(?:\b|_))")
 }
 
 pub(crate) fn freebsd_re() -> &'static Lazy<Regex> {

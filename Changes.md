@@ -2,6 +2,9 @@
 
 ## NEXT - TBD
 
+- Fixed a bug where `ubi` on 32-bit ARM Linux could pick an Android build named with `androideabi`,
+  like `tool-Linux-androideabi-armv7.tar.gz`, which doesn't run there. On 32-bit ARM Android, `ubi`
+  now picks those assets.
 - The `ubi` library no longer depends on `serial_test`, which it only used in its own tests, or on
   `async-trait`, which it didn't use at all. Crates that depend on `ubi` no longer build them.
 - When every asset left after filtering is an archive, and a zip or 7z file has a tarball with the

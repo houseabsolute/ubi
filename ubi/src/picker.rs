@@ -1405,6 +1405,21 @@ mod test {
         None,
         0
     )]
+    // 32-bit ARM Android targets are named `androideabi`, like `armv7-linux-androideabi`.
+    #[case::armv7_unknown_linux_gnueabihf_pick_the_non_Android_asset_over_androideabi(
+        "armv7-unknown-linux-gnueabihf",
+        &["tool-Linux-androideabi-armv7.tar.gz", "tool-Linux-gnueabihf-armv7.tar.gz"],
+        None,
+        None,
+        1
+    )]
+    #[case::armv7_linux_androideabi_picks_androideabi(
+        "armv7-linux-androideabi",
+        &["tool-Linux-gnueabihf-armv7.tar.gz", "tool-Linux-androideabi-armv7.tar.gz"],
+        None,
+        None,
+        1
+    )]
     #[case::project_picks_android_not_mandroid(
         "aarch64-linux-android",
         &["project-aarch64-linux-mandroid.tar.gz", "project-aarch64-linux-z-android.tar.gz"],
