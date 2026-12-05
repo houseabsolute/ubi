@@ -170,6 +170,11 @@
   no asset for its CPU, like an aarch64 host with only `i386` and `amd64` assets, it would install
   the `i386` asset instead of failing. On an i686 host, it could pick the wrong asset instead of the
   `i386` one. Names ending in `.i386` were also rejected as having an unknown extension.
+- On Windows on ARM64, when a release has no ARM64 build for Windows, `ubi` now picks an x86-64
+  build, which Windows can run by emulating it. If there's no x86-64 build, it picks a build with no
+  architecture in its name, or else a 32-bit x86 build. Before, `ubi` failed for many of these
+  releases, or picked a 32-bit build like `tool-windows-x86.zip` or `jq-windows-i386.exe` even when
+  there was an x86-64 one.
 - Fixed a bug where, on a musl host, `ubi` did not recognize libc names with an ABI suffix, such as
   `gnueabihf`, `gnuabi64`, `musleabihf` or `muslabi64`. So on a host like
   `armv7-unknown-linux-musleabihf`, it could pick a `gnueabihf` asset over the `musleabihf` one.

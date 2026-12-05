@@ -273,7 +273,9 @@ this in several stages:
 - Next it filters based on your CPU architecture, which is something like x86-64, ARM64, PowerPC,
   etc. Again, this is done with a regex. If no asset names your architecture, it keeps the assets
   that don't name any architecture instead, since a build with no architecture in its name may still
-  work on yours.
+  work on yours. Windows on ARM64 can also run x86 programs by emulating them, so there, if no asset
+  names ARM64, it keeps the x86-64 assets if there are any. If not, it keeps the assets that don't
+  name any architecture, and if there are none of those either, it keeps the 32-bit x86 assets.
 - If you are running on a Linux system using musl as its libc, it will also filter out anything
   _not_ compiled against musl. This filter looks to see if the file name contains an indication of
   which libc it was compiled against. Typically, this is something like "-gnu" or "-musl". If it

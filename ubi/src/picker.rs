@@ -252,21 +252,57 @@ impl<'a> AssetPicker<'a> {
                 }
             }
 
+            // No regex matches a bare `x86`, since it would also match inside `x86-64`. So with
+            // names like `tool-windows-x64.zip` and `tool-windows-x86.zip`, the `x86` asset looks
+            // like it has no arch, and the step below would pick it. On Windows on ARM64 we would
+            // rather run the x86-64 build, so we look for one first.
+            if matches.is_empty() && self.running_on_windows_arm() {
+                let fallbacks = Self::windows_arm_fallback(&os_matches);
+                if fallbacks.iter().any(|a| cpu_64_bit_re().is_match(&a.name)) {
+                    debug!(
+                        "there are no ARM64 assets for Windows, so we will try the x86-64 assets"
+                    );
+                    return fallbacks;
+                }
+            }
+
             if matches.is_empty() {
                 debug!("no assets matched our CPU architecture, will look for assets without an architecture");
-                for asset in os_matches {
+                for asset in &os_matches {
                     debug!("matching against asset name = {}", asset.name);
                     if ALL_ARCHES_RE.is_match(&arch_part_of_name(&asset.name)) {
                         debug!("matches a CPU architecture which is not ours");
                     } else {
                         debug!("does not match any CPU architecture, so we will try it");
-                        matches.push(asset);
+                        matches.push(asset.clone());
                     }
                 }
             }
         }
 
+        if matches.is_empty() && self.running_on_windows_arm() {
+            debug!(
+                "there are no ARM64 or no-arch assets for Windows, so we will try the x86 assets"
+            );
+            return Self::windows_arm_fallback(&os_matches);
+        }
+
         matches
+    }
+
+    // Windows on ARM64 can run x86-64 and 32-bit x86 programs by emulating them. Many projects
+    // don't ship an ARM64 build for Windows, so we fall back to those. The x86-64 regex matches
+    // 32-bit x86 names too, since an x86-64 host can run them, and the 64-bit filter that runs
+    // later keeps only the x86-64 assets when there are both. That's what we want, since Windows 11
+    // runs x86-64 programs, and Windows 10 on ARM, which could only run 32-bit x86 programs, is no
+    // longer supported by Microsoft.
+    fn windows_arm_fallback(os_matches: &[Asset]) -> Vec<Asset> {
+        let re = x86_64_re();
+        os_matches
+            .iter()
+            .filter(|a| re.is_match(&arch_part_of_name(&a.name)))
+            .cloned()
+            .collect()
     }
 
     fn libc_matches(&mut self, matches: Vec<Asset>) -> Vec<Asset> {
@@ -553,6 +589,10 @@ impl<'a> AssetPicker<'a> {
 
     fn running_on_windows_x86_64(&self) -> bool {
         self.platform.target_os == Os::Windows && self.platform.target_arch == Arch::X86_64
+    }
+
+    fn running_on_windows_arm(&self) -> bool {
+        self.platform.target_os == Os::Windows && self.platform.target_arch == Arch::AArch64
     }
 }
 
@@ -953,6 +993,76 @@ mod test {
         None,
         None,
         0
+    )]
+    // Windows on ARM64 can run x86-64 and 32-bit x86 programs, so when there's no ARM64 build we
+    // fall back to those, preferring x86-64. These names are like jq's 1.7.1 release.
+    #[case::aarch64_pc_windows_msvc_falls_back_to_x86_64(
+        "aarch64-pc-windows-msvc",
+        &["jq-linux-arm64", "jq-windows-amd64.exe", "jq-windows-i386.exe"],
+        None,
+        None,
+        1
+    )]
+    // The 32-bit name sorts first here, so this checks that we prefer x86-64 on purpose and not
+    // because of the final sort by name.
+    #[case::aarch64_pc_windows_msvc_prefers_x86_64_over_386(
+        "aarch64-pc-windows-msvc",
+        &["tool-windows-386.zip", "tool-windows-amd64.zip"],
+        None,
+        None,
+        1
+    )]
+    // No regex matches a bare `x86`, so the `x86` asset looks like it has no arch.
+    #[case::aarch64_pc_windows_msvc_prefers_x64_over_x86(
+        "aarch64-pc-windows-msvc",
+        &["tool-windows-x64.zip", "tool-windows-x86.zip"],
+        None,
+        None,
+        0
+    )]
+    #[case::aarch64_pc_windows_msvc_prefers_x86_64_over_no_arch(
+        "aarch64-pc-windows-msvc",
+        &["tool-windows.zip", "tool-windows-x86_64.zip"],
+        None,
+        None,
+        1
+    )]
+    // A build with no arch in its name is more likely to be x86-64 than 32-bit, so we take it over
+    // a 32-bit build.
+    #[case::aarch64_pc_windows_msvc_prefers_no_arch_over_i386(
+        "aarch64-pc-windows-msvc",
+        &["tool-windows-i386.zip", "tool-windows.zip"],
+        None,
+        None,
+        1
+    )]
+    #[case::aarch64_pc_windows_msvc_falls_back_to_x86(
+        "aarch64-pc-windows-msvc",
+        &["jq-linux-arm64", "jq-windows-i386.exe"],
+        None,
+        None,
+        1
+    )]
+    #[case::aarch64_pc_windows_msvc_falls_back_to_x86_with_other_arches(
+        "aarch64-pc-windows-msvc",
+        &["tool-windows-i386.zip", "tool-windows-riscv64.zip"],
+        None,
+        None,
+        0
+    )]
+    #[case::aarch64_pc_windows_msvc_falls_back_with_one_windows_asset(
+        "aarch64-pc-windows-msvc",
+        &["tool-linux-arm64.tar.gz", "tool-x86_64-pc-windows-msvc.zip"],
+        None,
+        None,
+        1
+    )]
+    #[case::aarch64_pc_windows_msvc_prefers_arm64(
+        "aarch64-pc-windows-msvc",
+        &["tool-windows-amd64.zip", "tool-windows-arm64.zip", "tool-windows-i386.zip"],
+        None,
+        None,
+        1
     )]
     #[case::x86_64_pc_windows_msvc_pick_win32_x64_over_win32_arm64(
         "x86_64-pc-windows-msvc",
@@ -1581,6 +1691,15 @@ mod test {
         None,
         "could not find a release asset for this OS (linux) and architecture (x86) from"
     )]
+    // The x86 fallback is only for Windows on ARM64. A 32-bit x86 host can't run x86-64 programs.
+    #[case::i686_pc_windows_msvc_does_not_fall_back_to_x86_64(
+        "i686-pc-windows-msvc",
+        false,
+        &["tool-windows-amd64.zip", "tool-windows-arm64.zip"],
+        None,
+        None,
+        "could not find a release asset for this OS (windows) and architecture (x86)"
+    )]
     #[case::x86_64_unknown_linux_musl_only_one_Linux_asset_and_it_is_gnu(
         "x86_64-unknown-linux-musl",
         false,
@@ -1692,6 +1811,15 @@ mod test {
         None,
         None,
         "could not find a release asset for this OS (linux) and architecture (x86_64)"
+    )]
+    // The Windows on ARM64 fallback only covers x86 builds.
+    #[case::aarch64_pc_windows_msvc_does_not_fall_back_to_other_arches(
+        "aarch64-pc-windows-msvc",
+        false,
+        &["tool-windows-riscv64.zip", "tool-windows-ppc64le.zip"],
+        None,
+        None,
+        "could not find a release asset for this OS (windows) and architecture (aarch64)"
     )]
     #[case::x86_64_unknown_linux_gnu_does_not_pick_loong64(
         "x86_64-unknown-linux-gnu",
