@@ -2,6 +2,12 @@
 
 ## NEXT - TBD
 
+- Added a `--completion` flag, which prints a shell completion script for `ubi`. It takes the shell
+  name, which is one of `bash`, `carapace`, `elvish`, `fish`, `nushell`, `powershell`, or `zsh`. For
+  example, `ubi --completion fish` prints the script for fish. You can't pass it with
+  `--self-upgrade` or with flags that choose what to install or where. The `UBI_*` env vars are
+  ignored with this flag, so it is safe to run from a shell config that sets them. Implemented by
+  @antoniszymanski (Antoni Szymański). GH #185.
 - With the `rustls-tls` feature, which is the default, `ubi` now uses `aws-lc-rs` as its TLS crypto
   provider instead of `ring`. The `rustls` project has deprecated its `ring` provider, because
   `ring` has no post-quantum algorithms. Building `ubi` from source now needs a C compiler, and on
