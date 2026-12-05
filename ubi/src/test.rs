@@ -1155,6 +1155,11 @@ async fn min_age_days_picks_old_release() -> Result<()> {
 
     let m = server
         .mock("GET", "/repos/test/project/releases")
+        // We ask for the biggest page the forge allows, so we need fewer requests.
+        .match_query(mockito::Matcher::UrlEncoded(
+            "per_page".into(),
+            "100".into(),
+        ))
         .match_header(ACCEPT.as_str(), "application/json")
         .with_status(reqwest::StatusCode::OK.as_u16() as usize)
         .with_body(releases_response)
@@ -1248,6 +1253,7 @@ async fn min_age_days_no_old_enough_release() -> Result<()> {
 
     let m = server
         .mock("GET", "/repos/test/project/releases")
+        .match_query(mockito::Matcher::Any)
         .match_header(ACCEPT.as_str(), "application/json")
         .with_status(reqwest::StatusCode::OK.as_u16() as usize)
         .with_body(releases_response)
@@ -1325,6 +1331,7 @@ async fn min_age_days_picks_release_just_past_threshold() -> Result<()> {
 
     let m = server
         .mock("GET", "/repos/test/project/releases")
+        .match_query(mockito::Matcher::Any)
         .match_header(ACCEPT.as_str(), "application/json")
         .with_status(reqwest::StatusCode::OK.as_u16() as usize)
         .with_body(releases_response)
@@ -1396,6 +1403,7 @@ async fn min_age_days_skips_prereleases() -> Result<()> {
 
     let m = server
         .mock("GET", "/repos/test/project/releases")
+        .match_query(mockito::Matcher::Any)
         .match_header(ACCEPT.as_str(), "application/json")
         .with_status(reqwest::StatusCode::OK.as_u16() as usize)
         .with_body(releases_response)
@@ -1541,12 +1549,12 @@ async fn min_age_days_stops_after_max_pages() -> Result<()> {
 
     let m = mock_new_releases_page(&mut server, &format!("{url}/repos/test/project/releases"))
         .await?
-        .expect(100);
+        .expect(10);
 
     let err = min_age_ubi(&url)?.asset().await.unwrap_err();
     assert!(
         err.to_string()
-            .contains("No releases found older than 7 days after looking at 100 pages of releases"),
+            .contains("No releases found older than 7 days after looking at 10 pages of releases"),
         "got: {err}"
     );
 

@@ -9,9 +9,11 @@ use serde::Deserialize;
 use std::env;
 use url::Url;
 
-// At GitHub's default of 30 releases per page, this looks at the most recent 3,000 releases. Other
-// forges use other page sizes.
-const MAX_RELEASE_LIST_PAGES: usize = 100;
+// We ask for 100 releases per page, so on GitHub and GitLab this looks at the most recent 1,000
+// releases. Forgejo caps the page size at its `MAX_RESPONSE_ITEMS` setting, which is 50 by default,
+// so there it's usually 500. Without a token, GitHub only allows 60 requests an hour, so we keep
+// this low enough that one run can't use up that limit.
+const MAX_RELEASE_LIST_PAGES: usize = 10;
 
 // It'd be nice to use clap::ValueEnum here, but then we'd need to add clap as a dependency for the
 // library code, which would be annoying for downstream users who just want to use the library.
@@ -459,6 +461,15 @@ impl ForgeType {
                     .push(owner)
                     .push(repo)
                     .push("releases");
+                // We ask for as many releases per page as we can, so `--min-age-days` needs fewer
+                // requests to look at the same number of releases. GitHub's maximum is 100.
+                // Forgejo lowers a bigger `limit` to its own maximum.
+                let name = if matches!(self, ForgeType::GitHub) {
+                    "per_page"
+                } else {
+                    "limit"
+                };
+                url.query_pairs_mut().append_pair(name, "100");
                 url
             }
             ForgeType::GitLab => {
@@ -468,6 +479,8 @@ impl ForgeType {
                     .push("projects")
                     .push(project_name)
                     .push("releases");
+                // GitLab's maximum is 100.
+                url.query_pairs_mut().append_pair("per_page", "100");
                 url
             }
         }
@@ -745,6 +758,16 @@ mod tests {
         Ok(())
     }
 
+    // `--min-age-days` may have to look at many pages of releases, and without a token GitHub only
+    // allows 60 requests an hour, so we ask for as many releases per page as each forge allows.
+    #[test_case(&ForgeType::GitHub, "https://api.github.com/repos/o/r/releases?per_page=100" ; "github")]
+    #[test_case(&ForgeType::GitLab, "https://gitlab.com/api/v4/projects/o%2Fr/releases?per_page=100" ; "gitlab")]
+    #[test_case(&ForgeType::Forgejo, "https://codeberg.org/api/v1/repos/o/r/releases?limit=100" ; "forgejo")]
+    fn releases_list_url(forge_type: &ForgeType, expect: &str) {
+        let url = forge_type.releases_list_url("o/r", forge_type.api_base_url());
+        assert_eq!(url.as_str(), expect);
+    }
+
     #[test_case(r#"<https://x.test/a?page=2>; rel="next", <https://x.test/a?page=5>; rel="last""#, Some("https://x.test/a?page=2") ; "next first")]
     #[test_case(r#"<https://x.test/a?page=1>; rel="prev", <https://x.test/a?page=3>; rel="next""#, Some("https://x.test/a?page=3") ; "next second")]
     #[test_case(r"<https://x.test/a?page=3>; rel=next", Some("https://x.test/a?page=3") ; "unquoted rel")]
@@ -952,6 +975,7 @@ mod tests {
         let mut server = Server::new_async().await;
         let m = server
             .mock("GET", "/repos/houseabsolute/ubi/releases")
+            .match_query(mockito::Matcher::Any)
             .with_status(200)
             .with_body(serde_json::to_string(&releases)?)
             .create_async()
