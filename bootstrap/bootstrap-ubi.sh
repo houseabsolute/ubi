@@ -291,6 +291,13 @@ elif [ -z "$STATUS" ]; then
     exit 5
 elif [ "$STATUS" != "200" ]; then
     >&2 echo "curl failed to download $URL - status code = $STATUS"
+    # We only say this after a failed download, because we can't tell up front whether the release
+    # has this build. An install with no TAG gets the latest release, whatever that is. The script
+    # doesn't set OS and CPU when the caller set FILENAME.
+    if [ "$STATUS" = "404" ] && [ "${OS:-}" = "Windows" ] && [ "${CPU:-}" = "i686" ]; then
+        >&2 echo "bootstrap-ubi.sh: Only ubi v0.13.0 and older have a build for 32-bit x86 Windows."
+        >&2 echo "bootstrap-ubi.sh: You can set TAG to one of those releases to install it."
+    fi
     exit 6
 fi
 

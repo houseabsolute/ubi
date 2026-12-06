@@ -90,10 +90,6 @@ jobs:
             runs-on: windows-latest
             target: aarch64-pc-windows-msvc
             skip-tests: true
-          - os-name: Windows-i686
-            runs-on: windows-latest
-            target: i686-pc-windows-msvc
-            skip-tests: true
           - os-name: Windows-x86_64
             runs-on: windows-latest
             target: x86_64-pc-windows-msvc

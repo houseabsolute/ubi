@@ -1,13 +1,25 @@
 [build.env]
 passthrough = ["GITHUB_TOKEN"]
 
-# workaround for https://github.com/cross-rs/cross/issues/1345
+# The first part is a workaround for https://github.com/cross-rs/cross/issues/1345.
+#
+# The image has NetBSD 9 libraries, but `aws-lc-rs` calls `getentropy`, which NetBSD only added in
+# version 10. So we take both libraries from NetBSD 10, and link against its libc. This means that
+# the binary we build needs NetBSD 10 or newer.
+#
+# Newer cross images have no `xz`, so we install it. cross runs these commands as one script that
+# keeps going after a failure. Without `set -e`, a failed step is ignored and the build only breaks
+# later, at link time.
 [target.x86_64-unknown-netbsd]
 pre-build = [
+    "set -e",
+    "apt-get update",
+    "apt-get install --assume-yes --no-install-recommends xz-utils",
     "mkdir -p /tmp/netbsd",
-    "curl https://archive.netbsd.org/pub/NetBSD-archive/NetBSD-9.2/amd64/binary/sets/base.tar.xz -O",
+    "curl --fail --retry 3 --silent --show-error https://archive.netbsd.org/pub/NetBSD-archive/NetBSD-10.0/amd64/binary/sets/base.tar.xz -O",
     "tar -C /tmp/netbsd -xJf base.tar.xz",
     "cp /tmp/netbsd/usr/lib/libexecinfo.so /usr/local/x86_64-unknown-netbsd/lib",
+    "cp /tmp/netbsd/usr/lib/libc.so /usr/local/x86_64-unknown-netbsd/lib",
     "rm base.tar.xz",
     "rm -rf /tmp/netbsd",
 ]

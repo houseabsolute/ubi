@@ -34,7 +34,7 @@ for ARG in "\$@"; do
     URL="\$ARG"
 done
 echo "\$URL" >"$WORK/url"
-printf 404
+printf '%s' "\${FAKE_CURL_STATUS:-404}"
 EOF
 
 chmod +x "$WORK/fake-bin/uname" "$WORK/fake-bin/curl"
@@ -83,6 +83,23 @@ main() {
     check_filename v0.2.1 Linux x86_64 ubi-Linux-musl-x86_64.tar.gz
     check_filename v0.2.1 MINGW64_NT-10.0-19045 x86_64 ubi-Windows-msvc-x86_64.zip
     check_filename "" Linux aarch64 ubi-Linux-musl-arm64.tar.gz
+    # 32-bit x86 Windows was only built up to v0.13.0. Later releases don't have the file, so the
+    # script should explain a 404 on that platform, whatever the tag. It can't know which releases
+    # exist.
+    check_filename v0.13.0 MINGW32_NT-10.0-19045 i686 ubi-Windows-msvc-i686.zip
+    check_says_no_windows_i686_build yes
+    check_filename "" MINGW32_NT-10.0-19045 i686 ubi-Windows-msvc-i686.zip
+    check_says_no_windows_i686_build yes
+    # Any other failure has nothing to do with which builds exist.
+    FAKE_CURL_STATUS=500
+    export FAKE_CURL_STATUS
+    check_filename "" MINGW32_NT-10.0-19045 i686 ubi-Windows-msvc-i686.zip
+    check_says_no_windows_i686_build no
+    unset FAKE_CURL_STATUS
+    check_filename "" Linux i686 ubi-Linux-musl-i686.tar.gz
+    check_says_no_windows_i686_build no
+    check_filename "" MINGW64_NT-10.0-19045 x86_64 ubi-Windows-msvc-x86_64.zip
+    check_says_no_windows_i686_build no
     check_filename "" Darwin arm64 ubi-macOS-arm64.tar.gz
 
     if [ "$FAILED" -ne 0 ]; then
@@ -100,6 +117,20 @@ check_unsupported() {
         ! grep -q "for your CPU architecture: $3" "$WORK/out"; then
         cat "$WORK/out"
         echo "bootstrap-ubi.sh with TAG=$1 on $2 $3 did not say that it has no build for $3"
+        FAILED=1
+    fi
+}
+
+# Takes "yes" or "no", for whether the last run of the script should have said that only older
+# releases have a build for 32-bit x86 Windows.
+check_says_no_windows_i686_build() {
+    SAID="no"
+    if grep -q "have a build for 32-bit x86 Windows" "$WORK/out"; then
+        SAID="yes"
+    fi
+    if [ "$SAID" != "$1" ]; then
+        cat "$WORK/out"
+        echo "bootstrap-ubi.sh got the 32-bit x86 Windows hint wrong: expected $1, got $SAID"
         FAILED=1
     fi
 }

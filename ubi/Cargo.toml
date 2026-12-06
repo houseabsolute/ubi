@@ -24,7 +24,6 @@ percent-encoding.workspace = true
 platforms.workspace = true
 regex.workspace = true
 reqwest.workspace = true
-rustls = { workspace = true, optional = true }
 serde.workspace = true
 sevenz-rust2.workspace = true
 strum.workspace = true
@@ -39,13 +38,11 @@ zstd.workspace = true
 
 [features]
 default = ["rustls-tls"]
-## enables TLS via the `rustls` crate, using `ring` as the crypto provider.
-##
-## Note that this enables `reqwest`'s `rustls-no-provider` feature, not its `rustls` feature. The
-## latter would pull in the `aws-lc-rs` crypto provider, which requires a C/C++ toolchain and does
-## not cross-compile to all of the platforms `ubi` supports. Enabling this feature makes `ubi`
-## install the `ring` provider as the process-wide default when it builds its HTTP client.
-rustls-tls = ["reqwest/rustls-no-provider", "dep:rustls"]
+## enables the `rustls` feature for the `reqwest` crate, which uses `aws-lc-rs` as the crypto
+## provider unless the application has installed another one as the `rustls` default. Building
+## `aws-lc-rs` needs a C compiler, and on 32-bit x86 Windows it needs NASM too. On NetBSD it needs
+## NetBSD 10 or newer.
+rustls-tls = ["reqwest/rustls"]
 ## enables the `native-tls` feature for the `reqwest` crate.
 native-tls = ["reqwest/native-tls"]
 ## enables the `native-tls-vendored` feature for the `reqwest` crate.

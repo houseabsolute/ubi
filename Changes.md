@@ -2,6 +2,16 @@
 
 ## NEXT - TBD
 
+- With the `rustls-tls` feature, which is the default, `ubi` now uses `aws-lc-rs` as its TLS crypto
+  provider instead of `ring`. The `rustls` project has deprecated its `ring` provider, because
+  `ring` has no post-quantum algorithms. Building `ubi` from source now needs a C compiler, and on
+  32-bit x86 Windows it needs NASM too.
+- The `ubi` library no longer installs a `rustls` crypto provider as the process-wide default when
+  it builds its HTTP client. It still uses a default provider that your application has installed.
+- There is no longer a release binary for 32-bit x86 Windows. Building `aws-lc-rs` for it needs
+  NASM, which the release build does not have.
+- `ubi` on NetBSD now needs NetBSD 10 or newer, because `aws-lc-rs` uses `getentropy`, which NetBSD
+  9 does not have. NetBSD 9 is no longer supported by the NetBSD project.
 - Fixed a bug where a self-hosted GitLab or Forgejo under a URL path, like
   `https://host.example.com/gitlab`, did not work with a full project URL. The path became part of
   the project name, so `--project https://host.example.com/gitlab/group/proj` looked up
