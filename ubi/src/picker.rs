@@ -1883,13 +1883,10 @@ mod test {
             })
             .collect::<Vec<_>>();
 
-        let picked_asset = picker.pick_asset(assets);
-        assert!(picked_asset.is_err());
-        assert!(picked_asset
-            .err()
-            .map(|e| e.to_string())
-            .unwrap_or_default()
-            .starts_with(expect_err));
+        let Err(err) = picker.pick_asset(assets) else {
+            panic!("expected an error that starts with `{expect_err}`");
+        };
+        assert!(err.to_string().starts_with(expect_err));
 
         Ok(())
     }
