@@ -638,12 +638,6 @@ mod tests {
         "project-linux-amd64.tar.gz",
         "project-linux-amd64.tar.gz"
     )]
-    // Some servers send a raw UTF-8 name, which `HeaderValue::to_str` rejects.
-    #[case::server_name_is_raw_utf8(
-        "/repos/owner/repo/releases/assets/12345",
-        "pröject-linux-amd64.tar.gz",
-        "pröject-linux-amd64.tar.gz"
-    )]
     #[test_log::test(tokio::test)]
     async fn url_mode_download_file_name(
         #[case] path: &str,
@@ -680,6 +674,66 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    // Some servers send a raw UTF-8 name, which `HeaderValue::to_str` rejects. The mock server
+    // refuses to send a header like that, so this test has its own server.
+    #[test_log::test(tokio::test)]
+    async fn url_mode_download_uses_a_raw_utf8_server_file_name() -> Result<()> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let server_url = format!("http://{}", listener.local_addr()?);
+        let server = std::thread::spawn(move || {
+            serve_one_response(
+                &listener,
+                "content-disposition: attachment; filename=pröject-linux-amd64.tar.gz",
+                "asset",
+            )
+        });
+
+        let url_str = format!("{server_url}/repos/owner/repo/releases/assets/12345");
+        let mut ubi = UbiBuilder::new()
+            .url(&url_str)
+            .api_base_url(&server_url)
+            .platform(linux_platform())
+            .token(TOKEN)
+            .build()?;
+        let asset = ubi.asset().await?;
+        let download = ubi.download_asset(&ubi.reqwest_client, asset).await?;
+
+        server.join().expect("the server thread panicked")?;
+        assert_eq!(
+            download.archive_path.file_name(),
+            Some(std::ffi::OsStr::new("pröject-linux-amd64.tar.gz")),
+        );
+
+        Ok(())
+    }
+
+    // Answers one HTTP request with the header and body it's given, writing the header's bytes as
+    // they are.
+    fn serve_one_response(
+        listener: &std::net::TcpListener,
+        header: &str,
+        body: &str,
+    ) -> std::io::Result<()> {
+        use std::io::{Read, Write};
+
+        let (mut stream, _) = listener.accept()?;
+        let mut request = vec![];
+        let mut buf = [0; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = stream.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            request.extend_from_slice(&buf[..n]);
+        }
+
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\n{header}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len(),
+        )
     }
 
     // In project mode the asset name comes from the release, and it's what the picker matched, so
