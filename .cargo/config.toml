@@ -1,0 +1,11 @@
+# Brand new releases are where a compromised package is most likely to show up, and a short wait
+# gives the ecosystem time to notice and yank it. So when cargo picks a version for a dependency,
+# as in `cargo update` or `cargo add`, it skips any release that is less than three days old. This
+# does not change what `--locked` builds use, since those take their versions from Cargo.lock.
+#
+# This needs cargo 1.100 or newer. An older cargo ignores the setting.
+#
+# The same cutoff is in mise.toml as `minimum_release_age` and in the Justfile's `upgrade-deps`
+# recipe as `age_days`. Keep all three in sync.
+[registry]
+global-min-publish-age = "3 days"

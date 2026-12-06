@@ -81,11 +81,9 @@ release level: (_host_only "release") (test "" "--workspace --locked") (lint "-a
 # three days old. Brand new releases are where a compromised package is most likely to show up, and
 # a short wait gives the ecosystem time to notice and yank it.
 #
-# For mise, the cutoff comes from `minimum_release_age` in mise.toml. Keep it and `age_days` below
-# in sync.
-#
-# Cargo's version of this is still unstable. RUSTC_BOOTSTRAP is what lets a stable cargo accept
-# the -Z flag, so this does not need a nightly toolchain, but it does need cargo 1.99 or newer.
+# For mise, the cutoff comes from `minimum_release_age` in mise.toml. For cargo, it comes from
+# `global-min-publish-age` in .cargo/config.toml, which needs cargo 1.100 or newer. Keep both in
+# sync with `age_days` below.
 #
 # `cargo upgrade` knows nothing about release ages and always picks the newest version, and
 # `cargo update --breaking` ignores the age limit too. So we pick each version ourselves, from the
@@ -100,18 +98,17 @@ release level: (_host_only "release") (test "" "--workspace --locked") (lint "-a
 upgrade-deps: (_host_only "upgrade-deps")
     #!/usr/bin/env bash
     set -euo pipefail
-    export RUSTC_BOOTSTRAP=1
     age_days=3
-    age_args=(-Z min-publish-age --config "registry.global-min-publish-age=\"$age_days days\"")
     # `cargo upgrade` below changes Cargo.toml and Cargo.lock with no age limit. Only the
-    # `cargo update` at the end applies the limit, and that step needs cargo 1.99 or newer, so we
-    # check that it works before we change anything. Otherwise an old cargo would leave the files
-    # changed with no age limit applied.
-    if ! mise exec -- cargo update --dry-run --quiet "${age_args[@]}"; then
-        echo "The cargo update -Z min-publish-age check failed (see the error above), so nothing" \
+    # `cargo update` at the end applies the limit from .cargo/config.toml, and a cargo older than
+    # 1.100 ignores that setting without saying so. So we check the version before we change
+    # anything. Otherwise an old cargo would leave the files changed with no age limit applied.
+    cargo_version=$(mise exec -- cargo --version)
+    if ! [[ "$cargo_version" =~ ^cargo\ ([0-9]+)\.([0-9]+)\. ]] ||
+        [ "${BASH_REMATCH[1]}" -lt 1 ] ||
+        { [ "${BASH_REMATCH[1]}" -eq 1 ] && [ "${BASH_REMATCH[2]}" -lt 100 ]; }; then
+        echo "This recipe needs cargo 1.100 or newer, but found \"$cargo_version\", so nothing" \
             "was changed." >&2
-        echo "This recipe needs cargo 1.99 or newer, and the check also fails if the update can't" \
-            "run." >&2
         exit 1
     fi
     crates_io="registry+https://github.com/rust-lang/crates.io-index"
@@ -179,5 +176,5 @@ upgrade-deps: (_host_only "upgrade-deps")
     # `cargo upgrade` re-resolves the lockfile without the age limit, even with `--recursive
     # false`, so this comes last. It also brings the transitive and loosely required dependencies
     # up to date, and moves anything too new back down.
-    mise exec -- cargo update "${age_args[@]}"
+    mise exec -- cargo update
     mise upgrade --bump
