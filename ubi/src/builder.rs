@@ -275,6 +275,11 @@ impl<'a> UbiBuilder<'a> {
     /// operate against an Enterprise version of GitHub or GitLab. This should be the full URL to
     /// the root of the API, such as `https://github.my-corp.example.com/api/v3` for GitHub
     /// Enterprise or `https://gitlab.my-corp.example.com/api/v4` for GitLab.
+    ///
+    /// If the forge lives under a path, like `https://my-corp.example.com/gitlab/api/v4`, then a
+    /// project URL or `url` on the same host should start with that path, like
+    /// `https://my-corp.example.com/gitlab/group/project`. `ubi` strips the path before it looks
+    /// for the project name in the URL. This only works when the API base URL ends in `/api/vN`.
     #[must_use]
     pub fn api_base_url(mut self, api_base_url: &'a str) -> Self {
         self.api_base_url = Some(api_base_url);
@@ -477,11 +482,51 @@ fn parse_project_name(
             return Ok((project_name, forge_type));
         }
     }
+    let to_parse = strip_instance_path(&parsed, api_base).unwrap_or_else(|| parsed.clone());
     let project_name = forge_type
-        .parse_project_name_from_url(&parsed, &from)
+        .parse_project_name_from_url(&to_parse, &from)
         .with_context(|| format!("failed to parse project name from URL {parsed}"))?;
 
     Ok((project_name, forge_type))
+}
+
+// A self-hosted forge can live under a path, like `https://host/gitlab`. Its API is then under that
+// path too, like `https://host/gitlab/api/v4`, and so are its project URLs, like
+// `https://host/gitlab/group/project`. The parsers expect the owner at the start of the path, so we
+// strip the instance's path first. We only know that path from the API base URL, and only when it
+// ends in `/api/vN`, which is what GitHub Enterprise, GitLab and Forgejo all use. For any other API
+// base URL we leave the project URL alone.
+fn strip_instance_path(url: &Url, api_base: Option<&str>) -> Option<Url> {
+    // We only compare hosts. The API may be reached over another scheme or port than the one in
+    // the project URL, like an internal port, but the path is the same either way.
+    let api_base = Url::parse(api_base?).ok()?;
+    if api_base.host_str()? != url.host_str()? {
+        return None;
+    }
+
+    let mut api_path = api_base
+        .path_segments()?
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    let version = api_path.pop()?;
+    let is_version = version.len() > 1
+        && version.starts_with('v')
+        && version[1..].bytes().all(|b| b.is_ascii_digit());
+    if !is_version || api_path.pop()? != "api" {
+        return None;
+    }
+
+    let mut path = url.path_segments()?;
+    for prefix in &api_path {
+        if path.next()? != *prefix {
+            return None;
+        }
+    }
+    let rest = path.collect::<Vec<_>>();
+
+    let mut stripped = url.clone();
+    stripped.set_path(&rest.join("/"));
+    Some(stripped)
 }
 
 // A `--url` can be a release asset URL from the forge's API, like
@@ -827,6 +872,129 @@ mod test {
             err.to_string(),
             format!("failed to parse project URL: {project}")
         );
+    }
+
+    // A self-hosted forge can live under a path. Its project URLs start with that path, which we
+    // learn from the API base URL.
+    #[rstest]
+    #[case::gitlab_project(
+        Some("https://host.example.com/gitlab/group/proj"),
+        None,
+        ForgeType::GitLab,
+        "https://host.example.com/gitlab/api/v4",
+        "group/proj"
+    )]
+    #[case::gitlab_subgroup(
+        Some("https://host.example.com/gitlab/group/sub/proj"),
+        None,
+        ForgeType::GitLab,
+        "https://host.example.com/gitlab/api/v4",
+        "group/sub/proj"
+    )]
+    #[case::gitlab_asset_url(
+        None,
+        Some("https://host.example.com/gitlab/group/proj/-/releases/v1/downloads/tool.tar.gz"),
+        ForgeType::GitLab,
+        "https://host.example.com/gitlab/api/v4",
+        "group/proj"
+    )]
+    #[case::forgejo_asset_url(
+        None,
+        Some("https://host.example.com/forgejo/owner/repo/releases/download/v1/tool.tar.gz"),
+        ForgeType::Forgejo,
+        "https://host.example.com/forgejo/api/v1",
+        "owner/repo"
+    )]
+    #[case::two_part_path(
+        Some("https://host.example.com/tools/forgejo/owner/repo"),
+        None,
+        ForgeType::Forgejo,
+        "https://host.example.com/tools/forgejo/api/v1/",
+        "owner/repo"
+    )]
+    #[case::github_enterprise_at_the_root(
+        Some("https://ghe.example.com/owner/repo"),
+        None,
+        ForgeType::GitHub,
+        "https://ghe.example.com/api/v3",
+        "owner/repo"
+    )]
+    #[case::other_scheme_and_port(
+        Some("https://host.example.com/gitlab/group/proj"),
+        None,
+        ForgeType::GitLab,
+        "http://host.example.com:8080/gitlab/api/v4",
+        "group/proj"
+    )]
+    #[case::short_name(
+        Some("group/proj"),
+        None,
+        ForgeType::GitLab,
+        "https://host.example.com/gitlab/api/v4",
+        "group/proj"
+    )]
+    #[case::other_host(
+        Some("https://other.example.com/gitlab/group/proj"),
+        None,
+        ForgeType::GitLab,
+        "https://host.example.com/gitlab/api/v4",
+        "gitlab/group/proj"
+    )]
+    #[case::project_not_under_the_path(
+        Some("https://host.example.com/group/proj"),
+        None,
+        ForgeType::GitLab,
+        "https://host.example.com/gitlab/api/v4",
+        "group/proj"
+    )]
+    #[case::api_base_without_a_version(
+        Some("https://host.example.com/gitlab/group/proj"),
+        None,
+        ForgeType::GitLab,
+        "https://host.example.com/gitlab/api/latest",
+        "gitlab/group/proj"
+    )]
+    #[case::api_base_with_a_bare_v(
+        Some("https://host.example.com/gitlab/group/proj"),
+        None,
+        ForgeType::GitLab,
+        "https://host.example.com/gitlab/api/v",
+        "gitlab/group/proj"
+    )]
+    #[case::api_base_with_a_version_without_v(
+        Some("https://host.example.com/gitlab/group/proj"),
+        None,
+        ForgeType::GitLab,
+        "https://host.example.com/gitlab/api/x4",
+        "gitlab/group/proj"
+    )]
+    #[case::api_base_with_a_version_that_is_not_a_number(
+        Some("https://host.example.com/gitlab/group/proj"),
+        None,
+        ForgeType::GitLab,
+        "https://host.example.com/gitlab/api/vx",
+        "gitlab/group/proj"
+    )]
+    #[case::api_base_without_api(
+        Some("https://host.example.com/gitlab/group/proj"),
+        None,
+        ForgeType::GitLab,
+        "https://host.example.com/gitlab/rest/v4",
+        "gitlab/group/proj"
+    )]
+    fn parse_project_name_strips_the_instance_path(
+        #[case] project: Option<&str>,
+        #[case] url: Option<&str>,
+        #[case] forge: ForgeType,
+        #[case] api_base: &str,
+        #[case] expect: &str,
+    ) -> Result<()> {
+        let url = url.map(Url::parse).transpose()?;
+        let (project_name, _) =
+            super::parse_project_name(project, url.as_ref(), Some(forge), Some(api_base))?;
+        assert_eq!(project_name, expect);
+
+        Ok(())
     }
 
     // An explicit forge must win over the guess we make from the URL's host, since a self-hosted

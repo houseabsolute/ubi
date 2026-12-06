@@ -2,6 +2,13 @@
 
 ## NEXT - TBD
 
+- Fixed a bug where a self-hosted GitLab or Forgejo under a URL path, like
+  `https://host.example.com/gitlab`, did not work with a full project URL. The path became part of
+  the project name, so `--project https://host.example.com/gitlab/group/proj` looked up
+  `gitlab/group/proj`. For Forgejo, a `--url` also made `ubi` look for an executable named after the
+  owner. When `--api-base-url` is on the same host and ends in `/api/vN`, like
+  `https://host.example.com/gitlab/api/v4`, `ubi` now strips the part before `/api` from the URL
+  before it looks for the project name.
 - Added a `--send-token-to-asset-links` flag and a `UbiBuilder::send_token_to_asset_links` method.
   `ubi` now only sends the forge token to the forge's own API and project URLs. But a self-hosted
   GitLab or Forgejo server builds its asset links from its own external URL, so if you reach its API

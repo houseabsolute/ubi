@@ -193,7 +193,10 @@ fn cmd() -> Command {
                     " to operate against an Enterprise version of GitHub or GitLab. This should be",
                     " the full URL to the root of the API, such as",
                     " `https://github.my-corp.example.com/api/v3` for GitHub Enterprise or",
-                    " `https://gitlab.my-corp.example.com/api/v4` for GitLab.",
+                    " `https://gitlab.my-corp.example.com/api/v4` for GitLab. If the forge lives under",
+                    " a path, like `https://my-corp.example.com/gitlab/api/v4`, then `ubi` strips",
+                    " that path from a project URL or `--url` on the same host before it looks for",
+                    " the project name.",
                 )),
             "UBI_API_BASE_URL",
         ))
