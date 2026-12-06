@@ -39,6 +39,7 @@ pub struct UbiBuilder<'a> {
     api_base_url: Option<&'a str>,
     forge: Option<ForgeType>,
     min_age_days: Option<u32>,
+    send_token_to_asset_links: bool,
 }
 
 // Debug output ends up in logs and panic messages, so we hide the token.
@@ -60,6 +61,7 @@ impl std::fmt::Debug for UbiBuilder<'_> {
             .field("api_base_url", &self.api_base_url)
             .field("forge", &self.forge)
             .field("min_age_days", &self.min_age_days)
+            .field("send_token_to_asset_links", &self.send_token_to_asset_links)
             .finish()
     }
 }
@@ -107,8 +109,8 @@ impl<'a> UbiBuilder<'a> {
     /// a GitHub API asset URL, like `https://api.github.com/repos/owner/repo/releases/assets/12345`.
     /// For GitHub Enterprise, also set `api_base_url` so the project name can be found in it.
     ///
-    /// You must set this or set `project`, but not both. You cannot set this with the `tag` or
-    /// `min_age_days` options.
+    /// You must set this or set `project`, but not both. You cannot set this with the `tag`,
+    /// `min_age_days`, or `send_token_to_asset_links` options.
     #[must_use]
     pub fn url(mut self, url: &'a str) -> Self {
         self.url = Some(url);
@@ -188,6 +190,25 @@ impl<'a> UbiBuilder<'a> {
     #[must_use]
     pub fn min_age_days(mut self, days: u32) -> Self {
         self.min_age_days = Some(days);
+        self
+    }
+
+    /// Send the token with a release asset download even when the asset's link points to another
+    /// host. By default, the token only goes to the forge's own API and project URLs, so an asset
+    /// that links to another site never gets it.
+    ///
+    /// A self-hosted GitLab or Forgejo server builds its asset links from its own external URL. If
+    /// you reach its API at another URL, like an internal host name or another port, then the
+    /// token is not sent with the download by default, and a private asset fails to download.
+    ///
+    /// Only use this with a forge and project you trust. Anyone who can edit a release can point
+    /// its asset links at any host, and that host would get the token. This includes plain `http`
+    /// links, where anyone on the network path can read the token.
+    ///
+    /// You cannot set this with the `url` option.
+    #[must_use]
+    pub fn send_token_to_asset_links(mut self) -> Self {
+        self.send_token_to_asset_links = true;
         self
     }
 
@@ -284,6 +305,9 @@ impl<'a> UbiBuilder<'a> {
                 "You cannot set rename_exe_to and enable extract_all"
             ));
         }
+        if self.send_token_to_asset_links && self.url.is_some() {
+            return Err(anyhow!("You cannot set send_token_to_asset_links with url"));
+        }
         if let Some(days) = self.min_age_days {
             if self.url.is_some() {
                 return Err(anyhow!("You cannot set min_age_days with url"));
@@ -354,6 +378,7 @@ impl<'a> UbiBuilder<'a> {
             installer,
             reqwest_client()?,
             self.min_age_days,
+            self.send_token_to_asset_links,
         ))
     }
 
@@ -584,6 +609,20 @@ fn reqwest_client() -> Result<Client> {
 mod test {
     use super::*;
     use rstest::rstest;
+
+    // A `url` comes from the user and not from the forge, so there are no asset links to trust.
+    #[test]
+    fn send_token_to_asset_links_with_url_is_an_error() {
+        let err = UbiBuilder::new()
+            .url("https://example.com/owner/repo/file.tar.gz")
+            .send_token_to_asset_links()
+            .build()
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "You cannot set send_token_to_asset_links with url"
+        );
+    }
 
     // Debug output ends up in logs and panic messages, so it must never show the token.
     #[test]

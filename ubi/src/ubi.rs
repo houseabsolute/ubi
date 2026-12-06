@@ -24,6 +24,7 @@ pub struct Ubi<'a> {
     installer: Box<dyn Installer>,
     reqwest_client: Client,
     min_age_days: Option<u32>,
+    send_token_to_asset_links: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -75,6 +76,7 @@ impl<'a> Ubi<'a> {
         installer: Box<dyn Installer>,
         reqwest_client: Client,
         min_age_days: Option<u32>,
+        send_token_to_asset_links: bool,
     ) -> Ubi<'a> {
         Ubi {
             forge,
@@ -83,6 +85,7 @@ impl<'a> Ubi<'a> {
             installer,
             reqwest_client,
             min_age_days,
+            send_token_to_asset_links,
         }
     }
 
@@ -156,9 +159,15 @@ impl<'a> Ubi<'a> {
             HeaderValue::from_str("application/octet-stream")
                 .context("failed to create header value for Accept header")?,
         );
-        req_builder = self
-            .forge
-            .maybe_add_token_header_for_download(&asset.url, req_builder)?;
+        // The user can tell us to trust the asset links the forge gives us, for a self-hosted forge
+        // whose links use another URL than its API. A `--url` comes from the user and not the
+        // forge, so it never counts as one of those links.
+        req_builder = if self.send_token_to_asset_links && self.asset_url.is_none() {
+            self.forge.maybe_add_token_header(req_builder)?
+        } else {
+            self.forge
+                .maybe_add_token_header_for_download(&asset.url, req_builder)?
+        };
         let req = req_builder
             .build()
             .with_context(|| format!("failed to build HTTP request for {}", asset.url))?;
@@ -444,6 +453,33 @@ mod tests {
             .platform(linux_platform())
             .api_base_url(&forge_url)
             .token(TOKEN)
+            .build()?;
+        let asset = ubi.asset().await?;
+        ubi.download_asset(&ubi.reqwest_client, asset).await?;
+
+        release.assert_async().await;
+        with_token.assert_async().await;
+        without_token.assert_async().await;
+
+        Ok(())
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn token_is_sent_to_a_release_asset_on_another_host_when_asked() -> Result<()> {
+        let mut forge = Server::new_async().await;
+        let mut other = Server::new_async().await;
+        let path = "/files/project-Linux-x86_64.tar.gz";
+        let asset_url = url_on_another_host(&other, path)?;
+        let release = mock_latest_release(&mut forge, &asset_url).await;
+        let (with_token, without_token) = mock_download(&mut other, path, 1, 0).await;
+
+        let forge_url = forge.url();
+        let mut ubi = UbiBuilder::new()
+            .project("test/project")
+            .platform(linux_platform())
+            .api_base_url(&forge_url)
+            .token(TOKEN)
+            .send_token_to_asset_links()
             .build()?;
         let asset = ubi.asset().await?;
         ubi.download_asset(&ubi.reqwest_client, asset).await?;

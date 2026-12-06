@@ -70,7 +70,8 @@ fn cmd() -> Command {
                     " or tag. This will not look up releases with the forge site's API, so you",
                     " will never hit its API limits. With this parameter, you do not need to set a",
                     " token env var except for private repos. You cannot pass this when",
-                    " `--project`, `--tag`, or `--min-age-days` are passed. If the URL has fewer",
+                    " `--project`, `--tag`, `--min-age-days`, or `--send-token-to-asset-links` are",
+                    " passed. If the URL has fewer",
                     " than two path segments, you must also pass `--exe` or `--extract-all`, since",
                     " ubi can't guess the executable name from it. This can also be a GitHub API",
                     " asset URL. For GitHub Enterprise, also pass `--api-base-url`."
@@ -196,6 +197,24 @@ fn cmd() -> Command {
                 )),
             "UBI_API_BASE_URL",
         ))
+        .arg(bool_env_arg(
+            Arg::new("send-token-to-asset-links")
+                .long("send-token-to-asset-links")
+                .action(ArgAction::SetTrue)
+                .value_parser(BoolishValueParser::new())
+                .conflicts_with("url")
+                .help(concat!(
+                    "Send the forge token with a release asset download even when the asset's",
+                    " link points to another host. By default, the token only goes to the forge's",
+                    " own API and project URLs. Use this for a self-hosted GitLab or Forgejo",
+                    " server whose asset links use its external URL when you reach its API at",
+                    " another URL, like an internal host name. Only use this with a forge and",
+                    " project you trust, since anyone who can edit a release can point its asset",
+                    " links at any host. This includes plain `http` links, where anyone on the",
+                    " network path can read the token. You cannot pass this when `--url` is passed.",
+                )),
+            "UBI_SEND_TOKEN_TO_ASSET_LINKS",
+        ))
         .arg(env_arg(
             Arg::new("color")
                 .long("color")
@@ -223,6 +242,7 @@ fn cmd() -> Command {
                     "matching-regex",
                     "project",
                     "rename-exe-to",
+                    "send-token-to-asset-links",
                     "tag",
                     "url",
                 ])
@@ -376,6 +396,9 @@ fn make_ubi(
     }
     if let Some(days) = matches.get_one::<u32>("min-age-days") {
         builder = builder.min_age_days(*days);
+    }
+    if matches.get_flag("send-token-to-asset-links") {
+        builder = builder.send_token_to_asset_links();
     }
 
     Ok((builder.build()?, None))
@@ -602,6 +625,7 @@ mod tests {
         "UBI_MIN_AGE_DAYS",
         "UBI_PROJECT",
         "UBI_RENAME_EXE",
+        "UBI_SEND_TOKEN_TO_ASSET_LINKS",
         "UBI_TAG",
         "UBI_URL",
     ];
@@ -875,6 +899,65 @@ mod tests {
 
     #[test]
     #[serial]
+    fn send_token_to_asset_links_conflicts_with_url() {
+        let _guard = EnvGuard::new(&[]);
+        let err = cmd()
+            .try_get_matches_from([
+                "ubi",
+                "--url",
+                "https://example.com/some/file.tar.gz",
+                "--send-token-to-asset-links",
+            ])
+            .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    // A falsy value means the flag is not set, so it must not conflict with `--url`.
+    #[test]
+    #[serial]
+    fn send_token_to_asset_links_off_in_env_does_not_conflict_with_url() {
+        let _guard = EnvGuard::new(&[("UBI_SEND_TOKEN_TO_ASSET_LINKS", "0")]);
+        let matches = cmd()
+            .try_get_matches_from(["ubi", "--url", "https://example.com/some/file.tar.gz"])
+            .unwrap();
+        assert!(!matches.get_flag("send-token-to-asset-links"));
+    }
+
+    #[test]
+    #[serial]
+    fn send_token_to_asset_links_reaches_the_builder() {
+        let _guard = EnvGuard::new(&[]);
+        let matches = cmd()
+            .try_get_matches_from([
+                "ubi",
+                "--project",
+                "houseabsolute/precious",
+                "--send-token-to-asset-links",
+            ])
+            .unwrap();
+        let (ubi, _) = make_ubi(&matches, || Err(std::io::Error::other("not used"))).unwrap();
+        // `Ubi` has no getter for this, so we look at its debug output. The debug output is not in
+        // the failure message, so a failed test can't print anything else from the `Ubi`.
+        let debug = format!("{ubi:?}");
+        assert!(
+            debug.contains("send_token_to_asset_links: true"),
+            "send_token_to_asset_links was not set",
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn send_token_to_asset_links_from_env() {
+        let _guard = EnvGuard::new(&[
+            ("UBI_PROJECT", "houseabsolute/precious"),
+            ("UBI_SEND_TOKEN_TO_ASSET_LINKS", "1"),
+        ]);
+        let matches = cmd().try_get_matches_from(["ubi"]).unwrap();
+        assert!(matches.get_flag("send-token-to-asset-links"));
+    }
+
+    #[test]
+    #[serial]
     fn url_from_env_conflicts_with_project_flag() {
         let _guard = EnvGuard::new(&[("UBI_URL", "https://example.com/some/file.tar.gz")]);
         let err = cmd()
@@ -890,6 +973,7 @@ mod tests {
     #[case::matching_regex(&["--matching-regex", "x"])]
     #[case::rename_exe(&["--rename-exe", "foo"])]
     #[case::api_base_url(&["--api-base-url", "https://example.com"])]
+    #[case::send_token_to_asset_links(&["--send-token-to-asset-links"])]
     #[serial]
     fn self_upgrade_conflicts_with(#[case] args: &[&str]) {
         let _guard = EnvGuard::new(&[]);

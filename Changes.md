@@ -2,6 +2,13 @@
 
 ## NEXT - TBD
 
+- Added a `--send-token-to-asset-links` flag and a `UbiBuilder::send_token_to_asset_links` method.
+  `ubi` now only sends the forge token to the forge's own API and project URLs. But a self-hosted
+  GitLab or Forgejo server builds its asset links from its own external URL, so if you reach its API
+  at another URL, like an internal host name, a private asset fails to download. With this flag,
+  `ubi` sends the token to every asset link the forge gives it. Only use it with a forge and project
+  you trust, since anyone who can edit a release can point its asset links at any host. This
+  includes plain `http` links, where anyone on the network path can read the token.
 - Fixed a bug where `ubi` on 32-bit ARM Linux could pick an Android build named with `androideabi`,
   like `tool-Linux-androideabi-armv7.tar.gz`, which doesn't run there. On 32-bit ARM Android, `ubi`
   now picks those assets.
