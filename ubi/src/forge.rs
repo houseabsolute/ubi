@@ -68,12 +68,12 @@ struct Release {
     // This is null for a GitHub draft release, which is only listed when the token has push
     // access.
     #[serde(alias = "published_at", alias = "released_at")]
-    date: Option<chrono::DateTime<chrono::Utc>>,
+    date: Option<jiff::Timestamp>,
 
     // Whoever creates a GitLab release can set `released_at` to any date, but the server sets this
     // itself. We use the later of the two so a backdated release can't pass `--min-age-days`. We
     // only use this for GitLab. See `Release::age_date`.
-    created_at: Option<chrono::DateTime<chrono::Utc>>,
+    created_at: Option<jiff::Timestamp>,
 
     // Handle both direct array (GitHub) and nested object (GitLab)
     #[serde(deserialize_with = "deserialize_assets")]
@@ -127,11 +127,14 @@ impl Forge {
             self.project_name
         );
 
-        // The CLI accepts any `u32`, and a big enough value goes past the earliest date chrono can
-        // represent. Subtracting would panic, so we return an error instead.
-        let min_date = chrono::Utc::now()
-            .checked_sub_signed(chrono::Duration::days(i64::from(min_age_days)))
-            .ok_or_else(|| anyhow!("{min_age_days} days is too far in the past"))?;
+        // The CLI accepts any `u32`, and a big enough value goes past the earliest date jiff can
+        // represent, so we return an error for that. We subtract hours because a `Timestamp` has
+        // no time zone, so jiff won't do arithmetic on it in days. A day here is always 24 hours.
+        let min_date = jiff::Timestamp::now()
+            .checked_sub(jiff::SignedDuration::from_hours(
+                24 * i64::from(min_age_days),
+            ))
+            .map_err(|_| anyhow!("{min_age_days} days is too far in the past"))?;
         self.fetch_assets_released_by(client, min_date, min_age_days)
             .await
     }
@@ -142,7 +145,7 @@ impl Forge {
     async fn fetch_assets_released_by(
         &self,
         client: &Client,
-        min_date: chrono::DateTime<chrono::Utc>,
+        min_date: jiff::Timestamp,
         min_age_days: u32,
     ) -> Result<Vec<Asset>> {
         let mut url = Some(
@@ -492,7 +495,7 @@ impl Release {
     // `created_at`. On GitHub, `created_at` is the date of the tagged commit, which the committer
     // controls and can even be in the future, so using it there could skip a release that is old
     // enough.
-    fn age_date(&self, forge_type: &ForgeType) -> Option<chrono::DateTime<chrono::Utc>> {
+    fn age_date(&self, forge_type: &ForgeType) -> Option<jiff::Timestamp> {
         let date = self.date?;
         match (forge_type, self.created_at) {
             (ForgeType::GitLab, Some(created)) => Some(date.max(created)),
@@ -642,7 +645,7 @@ mod tests {
     #[derive(Debug, serde::Deserialize, serde::Serialize)]
     struct ForgejoRelease {
         assets: Vec<ForgejoAsset>,
-        published_at: chrono::DateTime<chrono::Utc>,
+        published_at: jiff::Timestamp,
     }
     #[derive(Debug, serde::Deserialize, serde::Serialize)]
     struct ForgejoAsset {
@@ -681,7 +684,7 @@ mod tests {
             .with_status(200)
             .with_body(serde_json::to_string(&ForgejoRelease {
                 assets,
-                published_at: chrono::Utc::now(),
+                published_at: jiff::Timestamp::now(),
             })?)
             .create_async()
             .await;
@@ -922,7 +925,7 @@ mod tests {
             .with_status(200)
             .with_body(serde_json::to_string(&github::Release {
                 assets: assets.clone(),
-                published_at: chrono::Utc::now(),
+                published_at: jiff::Timestamp::now(),
             })?)
             .create_async()
             .await;
@@ -950,7 +953,7 @@ mod tests {
         let _env = EnvGuard::new();
         env::remove_var("GITHUB_TOKEN");
 
-        let min_date = chrono::Utc::now();
+        let min_date = jiff::Timestamp::now();
         let newer = Asset {
             name: "newer".to_string(),
             url: Url::parse("https://api.github.com/repos/houseabsolute/ubi/releases/assets/1")?,
@@ -962,7 +965,7 @@ mod tests {
         let releases = vec![
             github::Release {
                 assets: vec![newer],
-                published_at: min_date + chrono::Duration::nanoseconds(1),
+                published_at: min_date + jiff::SignedDuration::from_nanos(1),
             },
             github::Release {
                 assets: vec![at_cutoff.clone()],
@@ -1060,7 +1063,7 @@ mod tests {
                 assets: gitlab::Assets {
                     links: assets.clone(),
                 },
-                released_at: chrono::Utc::now(),
+                released_at: jiff::Timestamp::now(),
             })?)
             .create_async()
             .await;

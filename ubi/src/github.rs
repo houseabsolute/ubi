@@ -19,7 +19,7 @@ pub(crate) static DEFAULT_API_BASE_URL: LazyLock<Url> =
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct Release {
     pub(crate) assets: Vec<Asset>,
-    pub(crate) published_at: chrono::DateTime<chrono::Utc>,
+    pub(crate) published_at: jiff::Timestamp,
 }
 
 pub(crate) fn parse_project_name_from_url(url: &Url, from: &str) -> Result<String> {

@@ -19,7 +19,7 @@ pub(crate) static DEFAULT_API_BASE_URL: LazyLock<Url> =
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct Release {
     pub(crate) assets: Assets,
-    pub(crate) released_at: chrono::DateTime<chrono::Utc>,
+    pub(crate) released_at: jiff::Timestamp,
 }
 
 #[cfg(test)]

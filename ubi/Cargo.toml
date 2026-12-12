@@ -13,11 +13,11 @@ anyhow.workspace = true
 binstall-tar.workspace = true
 bzip2.workspace = true
 cap-std.workspace = true
-chrono.workspace = true
 document-features.workspace = true
 fern = { workspace = true, optional = true }
 flate2.workspace = true
 itertools.workspace = true
+jiff.workspace = true
 lazy-regex.workspace = true
 log.workspace = true
 percent-encoding.workspace = true

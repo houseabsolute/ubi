@@ -1113,10 +1113,10 @@ async fn min_age_days_picks_old_release() -> Result<()> {
 
     // Create a mock response for /repos/test/project/releases (list endpoint)
     // with 3 releases at different ages
-    let now = chrono::Utc::now();
-    let two_days_ago = now - chrono::Duration::days(2);
-    let ten_days_ago = now - chrono::Duration::days(10);
-    let thirty_days_ago = now - chrono::Duration::days(30);
+    let now = jiff::Timestamp::now();
+    let two_days_ago = now - days(2);
+    let ten_days_ago = now - days(10);
+    let thirty_days_ago = now - days(30);
 
     let releases_response = format!(
         r#"[
@@ -1127,7 +1127,7 @@ async fn min_age_days_picks_old_release() -> Result<()> {
         "name": "project-Linux-x86_64-v1.0.0.tar.gz"
       }}
     ],
-    "published_at": "{}"
+    "published_at": "{two_days_ago}"
   }},
   {{
     "assets": [
@@ -1136,7 +1136,7 @@ async fn min_age_days_picks_old_release() -> Result<()> {
         "name": "project-Linux-x86_64-v0.9.0.tar.gz"
       }}
     ],
-    "published_at": "{}"
+    "published_at": "{ten_days_ago}"
   }},
   {{
     "assets": [
@@ -1145,12 +1145,9 @@ async fn min_age_days_picks_old_release() -> Result<()> {
         "name": "project-Linux-x86_64-v0.8.0.tar.gz"
       }}
     ],
-    "published_at": "{}"
+    "published_at": "{thirty_days_ago}"
   }}
-]"#,
-        two_days_ago.to_rfc3339(),
-        ten_days_ago.to_rfc3339(),
-        thirty_days_ago.to_rfc3339()
+]"#
     );
 
     let m = server
@@ -1222,9 +1219,9 @@ async fn min_age_days_no_old_enough_release() -> Result<()> {
     let mut server = Server::new_async().await;
     let url = server.url();
 
-    let now = chrono::Utc::now();
-    let two_days_ago = now - chrono::Duration::days(2);
-    let five_days_ago = now - chrono::Duration::days(5);
+    let now = jiff::Timestamp::now();
+    let two_days_ago = now - days(2);
+    let five_days_ago = now - days(5);
 
     let releases_response = format!(
         r#"[
@@ -1235,7 +1232,7 @@ async fn min_age_days_no_old_enough_release() -> Result<()> {
         "name": "project-Linux-x86_64-v1.0.0.tar.gz"
       }}
     ],
-    "published_at": "{}"
+    "published_at": "{two_days_ago}"
   }},
   {{
     "assets": [
@@ -1244,11 +1241,9 @@ async fn min_age_days_no_old_enough_release() -> Result<()> {
         "name": "project-Linux-x86_64-v0.9.0.tar.gz"
       }}
     ],
-    "published_at": "{}"
+    "published_at": "{five_days_ago}"
   }}
-]"#,
-        two_days_ago.to_rfc3339(),
-        five_days_ago.to_rfc3339()
+]"#
     );
 
     let m = server
@@ -1300,9 +1295,9 @@ async fn min_age_days_picks_release_just_past_threshold() -> Result<()> {
     let mut server = Server::new_async().await;
     let url = server.url();
 
-    let now = chrono::Utc::now();
-    let seven_days_ago = now - chrono::Duration::days(7);
-    let six_days_ago = now - chrono::Duration::days(6);
+    let now = jiff::Timestamp::now();
+    let seven_days_ago = now - days(7);
+    let six_days_ago = now - days(6);
 
     let releases_response = format!(
         r#"[
@@ -1313,7 +1308,7 @@ async fn min_age_days_picks_release_just_past_threshold() -> Result<()> {
         "name": "project-Linux-x86_64-v1.0.0.tar.gz"
       }}
     ],
-    "published_at": "{}"
+    "published_at": "{six_days_ago}"
   }},
   {{
     "assets": [
@@ -1322,11 +1317,9 @@ async fn min_age_days_picks_release_just_past_threshold() -> Result<()> {
         "name": "project-Linux-x86_64-v0.9.0.tar.gz"
       }}
     ],
-    "published_at": "{}"
+    "published_at": "{seven_days_ago}"
   }}
-]"#,
-        six_days_ago.to_rfc3339(),
-        seven_days_ago.to_rfc3339()
+]"#
     );
 
     let m = server
@@ -1370,9 +1363,9 @@ async fn min_age_days_skips_prereleases() -> Result<()> {
     let mut server = Server::new_async().await;
     let url = server.url();
 
-    let now = chrono::Utc::now();
-    let ten_days_ago = now - chrono::Duration::days(10);
-    let forty_days_ago = now - chrono::Duration::days(40);
+    let now = jiff::Timestamp::now();
+    let ten_days_ago = now - days(10);
+    let forty_days_ago = now - days(40);
 
     let releases_response = format!(
         r#"[
@@ -1384,7 +1377,7 @@ async fn min_age_days_skips_prereleases() -> Result<()> {
       }}
     ],
     "prerelease": true,
-    "published_at": "{}"
+    "published_at": "{ten_days_ago}"
   }},
   {{
     "assets": [
@@ -1394,11 +1387,9 @@ async fn min_age_days_skips_prereleases() -> Result<()> {
       }}
     ],
     "prerelease": false,
-    "published_at": "{}"
+    "published_at": "{forty_days_ago}"
   }}
-]"#,
-        ten_days_ago.to_rfc3339(),
-        forty_days_ago.to_rfc3339()
+]"#
     );
 
     let m = server
@@ -1441,9 +1432,9 @@ async fn min_age_days_follows_pagination() -> Result<()> {
     let mut server = Server::new_async().await;
     let url = server.url();
 
-    let now = chrono::Utc::now();
-    let one_day_ago = now - chrono::Duration::days(1);
-    let sixty_days_ago = now - chrono::Duration::days(60);
+    let now = jiff::Timestamp::now();
+    let one_day_ago = now - days(1);
+    let sixty_days_ago = now - days(60);
 
     let page_1: Vec<_> = (0..30)
         .map(|i| {
@@ -1452,7 +1443,7 @@ async fn min_age_days_follows_pagination() -> Result<()> {
                     "browser_download_url": format!("https://api.github.com/repos/test/project/releases/assets/{i}"),
                     "name": format!("project-Linux-x86_64-v2.0.{i}.tar.gz"),
                 }],
-                "published_at": one_day_ago.to_rfc3339(),
+                "published_at": one_day_ago.to_string(),
             })
         })
         .collect();
@@ -1461,7 +1452,7 @@ async fn min_age_days_follows_pagination() -> Result<()> {
             "browser_download_url": "https://api.github.com/repos/test/project/releases/assets/100",
             "name": "project-Linux-x86_64-v1.0.0.tar.gz",
         }],
-        "published_at": sixty_days_ago.to_rfc3339(),
+        "published_at": sixty_days_ago.to_string(),
     }]);
 
     // The next page lives at a path of its own, so the test does not depend on how ubi builds the
@@ -1570,7 +1561,7 @@ async fn min_age_days_skips_drafts() -> Result<()> {
     // Forgejo can send one. This draft has an old date so that only the draft check skips it.
     let mut server = Server::new_async().await;
 
-    let sixty_days_ago = (chrono::Utc::now() - chrono::Duration::days(60)).to_rfc3339();
+    let sixty_days_ago = (jiff::Timestamp::now() - days(60)).to_string();
     let body = serde_json::json!([
         {
             "assets": [{
@@ -1627,7 +1618,7 @@ async fn min_age_days_skips_releases_with_no_date() -> Result<()> {
                 "name": "project-Linux-x86_64-v1.0.0.tar.gz",
             }],
             "draft": false,
-            "published_at": (chrono::Utc::now() - chrono::Duration::days(60)).to_rfc3339(),
+            "published_at": (jiff::Timestamp::now() - days(60)).to_string(),
         },
     ]);
     let m = server
@@ -1654,15 +1645,15 @@ async fn min_age_days_uses_gitlab_created_at_when_later() -> Result<()> {
     // later of the two dates.
     let mut server = Server::new_async().await;
 
-    let now = chrono::Utc::now();
-    let sixty_days_ago = (now - chrono::Duration::days(60)).to_rfc3339();
+    let now = jiff::Timestamp::now();
+    let sixty_days_ago = (now - days(60)).to_string();
     let body = serde_json::json!([
         {
             "assets": { "links": [{
                 "name": "project-Linux-x86_64-v2.0.0.tar.gz",
                 "url": "https://gitlab.com/test/project/-/releases/v2.0.0/downloads/2",
             }]},
-            "created_at": now.to_rfc3339(),
+            "created_at": now.to_string(),
             "released_at": sixty_days_ago,
         },
         {
@@ -1714,22 +1705,24 @@ async fn min_age_days_ignores_created_at_outside_gitlab(
 ) -> Result<()> {
     let mut server = Server::new_async().await;
 
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let body = serde_json::json!([
         {
             "assets": [{
                 "browser_download_url": "https://example.com/assets/2",
                 "name": "project-Linux-x86_64-v2.0.0.tar.gz",
             }],
-            "created_at": (now + chrono::Duration::days(365)).to_rfc3339(),
-            "published_at": (now - chrono::Duration::days(30)).to_rfc3339(),
+            "created_at": (now + days(365)).to_string(),
+            "published_at": (now - days(30)).to_string(),
         },
         {
             "assets": [{
                 "browser_download_url": "https://example.com/assets/1",
                 "name": "project-Linux-x86_64-v1.0.0.tar.gz",
             }],
-            "published_at": (now - chrono::Duration::days(60)).to_rfc3339(),
+            // Forgejo sends dates with a numeric offset instead of `Z`, so we check that this
+            // form parses too.
+            "published_at": (now - days(60)).to_string().replace('Z', "+00:00"),
         },
     ]);
     let m = server
@@ -1774,7 +1767,7 @@ async fn mock_new_releases_page(server: &mut Server, next_url: &str) -> Result<m
             "browser_download_url": "https://api.github.com/repos/test/project/releases/assets/1",
             "name": "project-Linux-x86_64-v2.0.0.tar.gz",
         }],
-        "published_at": (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339(),
+        "published_at": (jiff::Timestamp::now() - days(1)).to_string(),
     }]);
 
     Ok(server
@@ -1785,4 +1778,10 @@ async fn mock_new_releases_page(server: &mut Server, next_url: &str) -> Result<m
         .with_body(body.to_string())
         .create_async()
         .await)
+}
+
+// A `Timestamp` has no time zone, so jiff won't do arithmetic on it in days. A day here is always
+// 24 hours.
+fn days(n: i64) -> jiff::SignedDuration {
+    jiff::SignedDuration::from_hours(24 * n)
 }

@@ -15,13 +15,13 @@ anyhow = { version = "1.0.105", default-features = false }
 binstall-tar = { version = "0.4.42", default-features = false }
 bzip2 = { version = "0.6.1" }
 cap-std = { version = "4.0.3" }
-chrono = { version = "0.4", default-features = false, features = ["serde", "clock"] }
 document-features = { version = "0.2" }
 # Used in some test code which can't use test_log.
 env_logger = { version = "0.11.13", default-features = false }
 fern = { version = "0.7.1", default-features = false, features = ["colored"] }
 flate2 = { version = "1.1.11", default-features = false }
 itertools = { version = "0.15.0" }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
 lazy-regex = { version = "3.6.2" }
 log = { version = "0.4.35", default-features = false }
 mockito = { version = "1.7.2", default-features = false }
