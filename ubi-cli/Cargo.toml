@@ -17,7 +17,7 @@ clap_complete_command = { version = "0.6.1", features = ["carapace"] }
 log.workspace = true
 strum.workspace = true
 tokio.workspace = true
-ubi = { version = "0.13.0", path = "../ubi", features = ["default", "logging"] }
+ubi = { version = "0.14.0", path = "../ubi", features = ["default", "logging"] }
 
 [dev-dependencies]
 rstest.workspace = true

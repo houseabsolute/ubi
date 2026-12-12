@@ -2,6 +2,8 @@
 
 ## NEXT - TBD
 
+## 0.14.0 - 2026-12-12
+
 - **Security fix:** `ubi` used the asset name from the forge as a file path for the download without
   checking it. GitLab release links allow any text as a name, so a name that was an absolute path,
   or one that started with `../`, made `ubi` write the download outside its temp directory. A
