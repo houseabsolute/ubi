@@ -517,6 +517,11 @@ mod tests {
     #[rstest]
     #[case::has_a_slash("linux/amd64", "amd64")]
     #[case::is_absolute("{outside}/x-linux-amd64", "x-linux-amd64")]
+    // Extra `..` parts at the root do nothing, so we use more than any temp dir is deep.
+    #[case::climbs_out_with_dot_dot(
+        "../../../../../../../../../../../..{outside}/x-linux-amd64",
+        "x-linux-amd64"
+    )]
     #[test_log::test(tokio::test)]
     async fn download_stays_in_the_temp_dir(
         #[case] name: &str,
