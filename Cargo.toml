@@ -18,7 +18,7 @@ cap-std = { version = "4.0.3" }
 chrono = { version = "0.4", default-features = false, features = ["serde", "clock"] }
 document-features = { version = "0.2" }
 # Used in some test code which can't use test_log.
-env_logger = { version = "0.11.12", default-features = false }
+env_logger = { version = "0.11.13", default-features = false }
 fern = { version = "0.7.1", default-features = false, features = ["colored"] }
 flate2 = { version = "1.1.11", default-features = false }
 itertools = { version = "0.15.0" }
@@ -26,14 +26,14 @@ lazy-regex = { version = "3.6.2" }
 log = { version = "0.4.35", default-features = false }
 mockito = { version = "1.7.2", default-features = false }
 percent-encoding = { version = "2.3.2" }
-platforms = { version = "4.4.0" }
+platforms = { version = "4.4.1" }
 regex = { version = "1.13.2", default-features = false }
 # The TLS backend is picked by the `ubi` crate's features, not here. Turning one on here would turn
 # it on for every build, so a library user couldn't turn it off.
 reqwest = { version = "0.13.5", default-features = false, features = ["gzip", "json"] }
 rstest = { version = "0.29.1", default-features = false }
-serde = { version = "1.0.229", default-features = false, features = ["derive"] }
-serde_json = { version = "1.0.154", default-features = false }
+serde = { version = "1.0.230", default-features = false, features = ["derive"] }
+serde_json = { version = "1.0.157", default-features = false }
 serial_test = { version = "4.0.1", default-features = false }
 sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["util"] }
 strum = { version = "0.28.0", features = ["derive"] }
@@ -43,8 +43,8 @@ test-log = { version = "0.2.21", default-features = false }
 thiserror = { version = "2.0.21" }
 tokio = { version = "1.54.1", default-features = false, features = ["macros", "rt"] }
 url = { version = "2.5.9", default-features = false, features = ["serde"] }
-walkdir = { version = "2.5.1", default-features = false }
-which = { version = "8.0.6" }
+walkdir = { version = "3.1.0", default-features = false }
+which = { version = "8.0.7" }
 # The `static` feature makes `lzma-sys` compile liblzma from source and link it statically. Without
 # it, `lzma-sys` uses pkg-config to find a system liblzma and links against it dynamically. On the
 # macOS release builders that finds Homebrew's `xz`, producing binaries that only run on machines
