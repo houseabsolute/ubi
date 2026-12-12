@@ -2,6 +2,14 @@
 
 ## NEXT - TBD
 
+- **Security fix:** `ubi` used the asset name from the forge as a file path for the download without
+  checking it. GitLab release links allow any text as a name, so a name that was an absolute path,
+  or one that started with `../`, made `ubi` write the download outside its temp directory. A
+  project's maintainer, or whoever runs a self-hosted forge, could use this to overwrite files that
+  the user running `ubi` can write to, like `~/.bashrc`. Now `ubi` only uses the last part of the
+  name, so the download always goes in its temp directory. A name with no last part, like `..`, is
+  now an error. This also fixes a bug where an asset name with a `/` in it broke the download.
+  Reported by @zachariah-mithani (Zachariah Mithani). GHSA-56xj-65jv-grxr.
 - Added a `--completion` flag, which prints a shell completion script for `ubi`. It takes the shell
   name, which is one of `bash`, `carapace`, `elvish`, `fish`, `nushell`, `powershell`, or `zsh`. For
   example, `ubi --completion fish` prints the script for fish. You can't pass it with
@@ -97,10 +105,6 @@
 - Fixed a bug where a `--project` value whose owner name starts with "http", like `httpie/cli`, was
   parsed as a URL and failed. Now only a value that starts with `http://` or `https://` is treated
   as a URL.
-- Fixed a bug where an asset name with a `/` in it, which GitLab release links allow, broke the
-  download. An absolute asset name made `ubi` write the download to that path. Now `ubi` only uses
-  the last part of the name, so the download always goes in its temp directory. A name with no last
-  part, like `..`, is now an error.
 - Fixed an error message for `--extract-all` that named the install directory and said "the tarball"
   when `ubi` failed to read the temp directory it had unpacked the archive into. It now names the
   temp directory and says "the archive".
