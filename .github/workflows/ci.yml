@@ -208,6 +208,7 @@ jobs:
               "--no-default-features" \
               "--features logging" \
               "--no-default-features --features logging" \
+              "--no-default-features --features attestations" \
               "--no-default-features --features rustls-tls" \
               "--all-features"; do
               echo "==> cargo build -p ubi --locked $features"

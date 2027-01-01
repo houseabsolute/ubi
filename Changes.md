@@ -2,6 +2,29 @@
 
 ## NEXT - TBD
 
+- `ubi` now checks the signed attestations for a release asset before it installs from it. If an
+  attestation does not verify, `ubi` stops and installs nothing. For now this only works for
+  projects on github.com. It checks two kinds of attestation. The first is the release attestation
+  that GitHub signs for every immutable release, which shows that the file is the one that was in
+  the release when it was published. The second is a build provenance attestation from the
+  `actions/attest-build-provenance` action, which shows that the file was built by a GitHub Actions
+  workflow in the project's own repo. Most projects have neither, so by default it is not an error
+  when there is nothing to check. But when GitHub says that a release is immutable and there is no
+  release attestation for the file, that is an error. This means that the default only protects an
+  install from an immutable release. For any other release, a swapped file has no attestation, which
+  is not an error unless you pass `--require-attestation`. Each install from GitHub now makes one
+  more API request, to look up the attestations.
+- Added a `--require-attestation` flag and a `UbiBuilder::require_attestation` method. With this,
+  the install fails unless the release asset has a signed attestation that verifies. You can also
+  set this with the `UBI_REQUIRE_ATTESTATION` env var.
+- Added a `--no-verify` flag and a `UbiBuilder::skip_verification` method, which turn off the
+  attestation checks. You can also set this with the `UBI_NO_VERIFY` env var.
+- `--self-upgrade` now requires the new release of `ubi` to have a signed attestation that verifies.
+  Every release of `ubi` since v0.13.0 has one. Pass `--no-verify` with it to turn this check off.
+- The `ubi` library has a new `attestations` feature, which is on by default. It adds the
+  `sigstore-verify` crate and the crates it needs, and it needs Rust 1.86 or newer. Turn off the
+  default features to leave it out.
+
 ## 0.14.0 - 2026-12-12
 
 - **Security fix:** `ubi` used the asset name from the forge as a file path for the download without

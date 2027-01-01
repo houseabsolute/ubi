@@ -53,6 +53,55 @@ fn precious(td: TempDir, ubi: &Path) -> Result<()> {
     )
 }
 
+// The v0.14.0 release of ubi is an immutable release, so GitHub made a signed attestation for it.
+// This checks a real attestation end to end, with the trust root that `ubi` gets through TUF.
+#[rstest]
+#[serial]
+fn ubi_with_require_attestation(td: TempDir, ubi: &Path) -> Result<()> {
+    run_test(
+        td.path(),
+        ubi,
+        &[
+            "--project",
+            "houseabsolute/ubi",
+            "--tag",
+            "v0.14.0",
+            "--require-attestation",
+        ],
+        make_exe_pathbuf(&["bin", "ubi"]),
+    )
+}
+
+// This release is from before GitHub had attestations, so it has none.
+#[rstest]
+#[serial]
+fn precious_with_require_attestation_fails(td: TempDir, ubi: &Path) -> Result<()> {
+    clean_tempdir(td.path())?;
+    env::set_current_dir(td.path())?;
+
+    let output = process::Command::new(ubi)
+        .args([
+            "--project",
+            "houseabsolute/precious",
+            "--tag",
+            "v0.7.3",
+            "--require-attestation",
+        ])
+        .output()?;
+    assert!(!output.status.success(), "ubi should have failed");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("a signed attestation is required"),
+        "stderr was: {stderr}",
+    );
+    assert!(
+        !make_exe_pathbuf(&["bin", "precious"]).exists(),
+        "nothing should have been installed",
+    );
+
+    Ok(())
+}
+
 #[rstest]
 #[serial]
 fn precious_with_tag(td: TempDir, ubi: &Path) -> Result<()> {

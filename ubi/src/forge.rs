@@ -86,6 +86,24 @@ struct Release {
     // GitHub and Forgejo send this. GitLab has no drafts.
     #[serde(default)]
     draft: bool,
+
+    // Every forge sends this. A GitHub release attestation names the tag it was made for, so we
+    // need it to check one.
+    #[serde(default)]
+    tag_name: Option<String>,
+
+    // Only GitHub sends this. GitHub makes a signed attestation for every immutable release, so
+    // when this is true we know there has to be one.
+    #[serde(default)]
+    immutable: bool,
+}
+
+// The parts of a release that we use after we have picked which release to install from.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ReleaseAssets {
+    pub(crate) tag: Option<String>,
+    pub(crate) immutable: bool,
+    pub(crate) assets: Vec<Asset>,
 }
 
 // Custom deserializer to handle both GitHub's direct array and GitLab's nested structure
@@ -107,21 +125,21 @@ where
 }
 
 impl Forge {
-    pub(crate) async fn fetch_assets(&self, client: &Client) -> Result<Vec<Asset>> {
+    pub(crate) async fn fetch_assets(&self, client: &Client) -> Result<ReleaseAssets> {
         debug!("Fetching assets for project `{}`", self.project_name);
         let response = self.make_release_info_request(client).await?;
         Ok(response
             .json::<Release>()
             .await
             .context("failed to parse release JSON response")?
-            .assets)
+            .into())
     }
 
     pub(crate) async fn fetch_assets_with_min_age(
         &self,
         client: &Client,
         min_age_days: u32,
-    ) -> Result<Vec<Asset>> {
+    ) -> Result<ReleaseAssets> {
         debug!(
             "Fetching assets for project `{}` with minimum age of {min_age_days} days",
             self.project_name
@@ -147,7 +165,7 @@ impl Forge {
         client: &Client,
         min_date: jiff::Timestamp,
         min_age_days: u32,
-    ) -> Result<Vec<Asset>> {
+    ) -> Result<ReleaseAssets> {
         let mut url = Some(
             self.forge_type
                 .releases_list_url(&self.project_name, self.api_base_url.clone()),
@@ -182,7 +200,7 @@ impl Forge {
                 }
                 if date <= min_date {
                     debug!("Found release from {date} (older than {min_age_days} days)");
-                    return Ok(release.assets);
+                    return Ok(release.into());
                 }
             }
             url = next_url.and_then(|next| self.next_page_on_our_origin(next));
@@ -212,7 +230,7 @@ impl Forge {
         Ok((releases, next_url))
     }
 
-    fn next_page_url(resp: &Response) -> Option<Url> {
+    pub(crate) fn next_page_url(resp: &Response) -> Option<Url> {
         let next = resp
             .headers()
             .get_all(LINK)
@@ -227,7 +245,7 @@ impl Forge {
     // API's origin. A link to another origin can come from a self-hosted forge that is set up with
     // a different URL than the one we reach it at. We only get here when we need another page, so
     // the user needs to know that we are not looking at it.
-    fn next_page_on_our_origin(&self, next: Url) -> Option<Url> {
+    pub(crate) fn next_page_on_our_origin(&self, next: Url) -> Option<Url> {
         if next.origin() == self.api_base_url.origin() {
             Some(next)
         } else {
@@ -256,6 +274,21 @@ impl Forge {
         url: Url,
         log_message: &str,
     ) -> Result<Response> {
+        let resp = self
+            .send_api_request(client, url.clone(), log_message)
+            .await?;
+        resp.error_for_status()
+            .with_context(|| format!("HTTP request to {url} returned an error status"))
+    }
+
+    // This returns the response whatever its status is, for a caller that treats some error
+    // statuses as an answer.
+    pub(crate) async fn send_api_request(
+        &self,
+        client: &Client,
+        url: Url,
+        log_message: &str,
+    ) -> Result<Response> {
         debug!("{log_message} from `{url}`");
 
         let mut req_builder = client.get(url.clone()).header(
@@ -267,13 +300,10 @@ impl Forge {
         let req = req_builder
             .build()
             .with_context(|| format!("failed to build HTTP request for {url}"))?;
-        let resp = client
+        client
             .execute(req)
             .await
-            .with_context(|| format!("failed to execute HTTP request to {url}"))?;
-
-        resp.error_for_status()
-            .with_context(|| format!("HTTP request to {url} returned an error status"))
+            .with_context(|| format!("failed to execute HTTP request to {url}"))
     }
 
     // A release asset link or a `--url` can point at any host, and the token belongs to the forge,
@@ -311,6 +341,30 @@ impl Forge {
             debug!("No token given.");
         }
         Ok(req_builder)
+    }
+
+    #[cfg(feature = "attestations")]
+    pub(crate) fn project_name(&self) -> &str {
+        &self.project_name
+    }
+
+    #[cfg(feature = "attestations")]
+    pub(crate) fn api_base_url(&self) -> &Url {
+        &self.api_base_url
+    }
+
+    // The tag the caller asked for, if any.
+    #[cfg(feature = "attestations")]
+    pub(crate) fn requested_tag(&self) -> Option<&str> {
+        self.tag.as_deref()
+    }
+
+    // GitHub Enterprise Server has no attestation API, and a GHE.com tenant signs with its own
+    // trust root, so the GitHub attestation checks only work for github.com itself.
+    #[cfg(feature = "attestations")]
+    pub(crate) fn is_github_dot_com(&self) -> bool {
+        self.forge_type == ForgeType::GitHub
+            && self.api_base_url.origin() == github::DEFAULT_API_BASE_URL.origin()
     }
 
     fn is_forge_url(&self, url: &Url) -> bool {
@@ -486,6 +540,16 @@ impl ForgeType {
                 url.query_pairs_mut().append_pair("per_page", "100");
                 url
             }
+        }
+    }
+}
+
+impl From<Release> for ReleaseAssets {
+    fn from(release: Release) -> Self {
+        ReleaseAssets {
+            tag: release.tag_name,
+            immutable: release.immutable,
+            assets: release.assets,
         }
     }
 }
@@ -702,7 +766,7 @@ mod tests {
             name: "asset1".to_string(),
             url: asset_url,
         }];
-        assert_eq!(got_assets, expect_assets);
+        assert_eq!(got_assets.assets, expect_assets);
 
         m.assert_async().await;
 
@@ -939,7 +1003,7 @@ mod tests {
 
         let client = Client::new();
         let got_assets = forge.fetch_assets(&client).await?;
-        assert_eq!(got_assets, assets);
+        assert_eq!(got_assets.assets, assets);
 
         m.assert_async().await;
 
@@ -991,9 +1055,69 @@ mod tests {
 
         let client = Client::new();
         let got_assets = forge.fetch_assets_released_by(&client, min_date, 7).await?;
-        assert_eq!(got_assets, vec![at_cutoff]);
+        assert_eq!(got_assets.assets, vec![at_cutoff]);
 
         m.assert_async().await;
+
+        Ok(())
+    }
+
+    #[cfg(feature = "attestations")]
+    #[test]
+    fn is_github_dot_com() -> Result<()> {
+        for (forge_type, api_base, expect) in [
+            (ForgeType::GitHub, None, true),
+            // GitHub Enterprise Server
+            (
+                ForgeType::GitHub,
+                Some("https://github.example.com/api/v3"),
+                false,
+            ),
+            // GitHub Enterprise Cloud with data residency
+            (
+                ForgeType::GitHub,
+                Some("https://api.example.ghe.com"),
+                false,
+            ),
+            (ForgeType::GitLab, None, false),
+            (ForgeType::Forgejo, None, false),
+        ] {
+            let what = format!("{forge_type:?} with {api_base:?}");
+            let forge = forge_type.new_forge(
+                "some/project".to_string(),
+                None,
+                api_base.map(String::from),
+                None,
+            )?;
+            assert_eq!(forge.is_github_dot_com(), expect, "{what}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn release_assets_has_the_tag_and_the_immutable_flag() -> Result<()> {
+        let release: Release = serde_json::from_value(serde_json::json!({
+            "tag_name": "v1.2.3",
+            "immutable": true,
+            "assets": [],
+            "published_at": "2024-01-01T00:00:00Z",
+        }))?;
+        assert_eq!(
+            ReleaseAssets::from(release),
+            ReleaseAssets {
+                tag: Some("v1.2.3".to_string()),
+                immutable: true,
+                assets: vec![],
+            },
+        );
+
+        // Only GitHub sends `immutable`.
+        let release: Release = serde_json::from_value(serde_json::json!({
+            "tag_name": "v1.2.3",
+            "assets": { "links": [] },
+            "released_at": "2024-01-01T00:00:00Z",
+        }))?;
+        assert!(!ReleaseAssets::from(release).immutable);
 
         Ok(())
     }
@@ -1077,7 +1201,7 @@ mod tests {
 
         let client = Client::new();
         let got_assets = forge.fetch_assets(&client).await?;
-        assert_eq!(got_assets, assets);
+        assert_eq!(got_assets.assets, assets);
 
         m.assert_async().await;
 

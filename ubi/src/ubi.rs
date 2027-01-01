@@ -25,6 +25,19 @@ pub struct Ubi<'a> {
     reqwest_client: Client,
     min_age_days: Option<u32>,
     send_token_to_asset_links: bool,
+    verify_mode: VerifyMode,
+}
+
+// What to do about the signed attestations for a release asset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum VerifyMode {
+    // Check whatever there is. It is fine for there to be nothing.
+    #[default]
+    WhenPresent,
+    // Check whatever there is, and fail if there is nothing.
+    Require,
+    // Check nothing.
+    Skip,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -59,6 +72,14 @@ impl TryFrom<AssetHelper> for Asset {
     }
 }
 
+// What we know about the release that an asset came from, for the attestation checks.
+#[derive(Debug)]
+#[cfg_attr(not(feature = "attestations"), allow(dead_code))]
+pub(crate) struct ReleaseInfo {
+    pub(crate) tag: Option<String>,
+    pub(crate) immutable: bool,
+}
+
 #[derive(Debug)]
 pub(crate) struct Download {
     // We need to keep the temp dir around so that it's not deleted before
@@ -69,6 +90,7 @@ pub(crate) struct Download {
 
 impl<'a> Ubi<'a> {
     /// Create a new Ubi instance.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         forge: Forge,
         asset_url: Option<Url>,
@@ -77,6 +99,7 @@ impl<'a> Ubi<'a> {
         reqwest_client: Client,
         min_age_days: Option<u32>,
         send_token_to_asset_links: bool,
+        verify_mode: VerifyMode,
     ) -> Ubi<'a> {
         Ubi {
             forge,
@@ -86,6 +109,7 @@ impl<'a> Ubi<'a> {
             reqwest_client,
             min_age_days,
             send_token_to_asset_links,
+            verify_mode,
         }
     }
 
@@ -104,6 +128,8 @@ impl<'a> Ubi<'a> {
     ///   var to increase these).
     /// * Unable to find the requested project.
     /// * Unable to find a match for the platform on which the code is running.
+    /// * A signed attestation for the release file did not verify, or there was none and one is
+    ///   required. See the crate docs for when `ubi` checks attestations.
     /// * Unable to unpack/uncompress the downloaded release file.
     /// * Unable to find an executable with the right name in a downloaded archive.
     /// * Unable to write the executable to the specified directory.
@@ -113,21 +139,65 @@ impl<'a> Ubi<'a> {
         // fails right away, rather than after waiting for a download.
         self.installer.check_install_path()?;
 
-        let asset = self.asset().await?;
+        let (asset, release) = self.asset_and_release().await?;
+        let asset_name = asset.name.clone();
         let download = self.download_asset(&self.reqwest_client, asset).await?;
+        self.verify_download(release.as_ref(), &asset_name, &download)
+            .await?;
         self.installer.install(&download)
     }
 
+    #[cfg(feature = "attestations")]
+    async fn verify_download(
+        &self,
+        release: Option<&ReleaseInfo>,
+        asset_name: &str,
+        download: &Download,
+    ) -> Result<()> {
+        crate::verify::verify_download(
+            self.verify_mode,
+            &self.forge,
+            &self.reqwest_client,
+            release,
+            asset_name,
+            &download.archive_path,
+        )
+        .await
+    }
+
+    // Without the `attestations` feature there is no code to check anything with. The builder
+    // rejects `require_attestation` in that case, so nobody is promised a check that can't happen.
+    #[cfg(not(feature = "attestations"))]
+    #[allow(clippy::unused_async, clippy::unused_self, clippy::unnecessary_wraps)]
+    async fn verify_download(
+        &self,
+        _release: Option<&ReleaseInfo>,
+        _asset_name: &str,
+        _download: &Download,
+    ) -> Result<()> {
+        let _ = self.verify_mode;
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(crate) async fn asset(&mut self) -> Result<Asset> {
+        Ok(self.asset_and_release().await?.0)
+    }
+
+    // The release info is `None` for a URL, since we never ask the forge about it.
+    async fn asset_and_release(&mut self) -> Result<(Asset, Option<ReleaseInfo>)> {
         if let Some(url) = &self.asset_url {
             // URL mode: skip age check
-            return Ok(Asset {
-                name: url.path().split('/').next_back().unwrap().to_string(),
-                url: url.clone(),
-            });
+            return Ok((
+                Asset {
+                    name: url.path().split('/').next_back().unwrap().to_string(),
+                    url: url.clone(),
+                },
+                None,
+            ));
         }
 
-        let assets = if let Some(min_age) = self.min_age_days {
+        let release = if let Some(min_age) = self.min_age_days {
             // Minimum age mode: fetch with age filtering
             self.forge
                 .fetch_assets_with_min_age(&self.reqwest_client, min_age)
@@ -136,10 +206,14 @@ impl<'a> Ubi<'a> {
             // Normal mode: fetch latest
             self.forge.fetch_assets(&self.reqwest_client).await?
         };
+        let info = ReleaseInfo {
+            tag: release.tag,
+            immutable: release.immutable,
+        };
 
-        let asset = self.asset_picker.pick_asset(assets)?;
+        let asset = self.asset_picker.pick_asset(release.assets)?;
         debug!("picked asset named {}", asset.name);
-        Ok(asset)
+        Ok((asset, Some(info)))
     }
 
     async fn download_asset(&self, client: &Client, asset: Asset) -> Result<Download> {

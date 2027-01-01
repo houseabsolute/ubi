@@ -29,12 +29,13 @@ These were made on 2027-01-01.
 Facts that the design depends on, checked against the live APIs on 2027-01-01:
 
 - GitHub serves attestations at `GET /repos/{owner}/{repo}/attestations/sha256:{hex}`. For a public
-  repo this works without a token and costs one request from the API rate limit. With no match it
-  returns 200 and an empty list.
-- Each entry has `bundle_url` and `initiator`. The inline `bundle` field is `null` in some responses
-  and is removed in API version `2026-03-10`, so `ubi` always uses `bundle_url`. That URL is on
-  another host (Azure blob storage), is valid for about an hour, and returns a raw snappy block that
-  holds the bundle JSON.
+  repo this works without a token and costs one request from the API rate limit. For a repo that has
+  attestations but none for the digest, it returns 200 and an empty list. For a repo with no
+  attestations at all, it returns 404.
+- Each entry has `bundle`, `bundle_url`, and `initiator`. The inline `bundle` is `null` in some
+  responses and is removed in API version `2026-03-10`, so `ubi` uses it when it is there and
+  `bundle_url` when it is not. That URL is on another host (Azure blob storage), is valid for about
+  an hour, and returns a raw snappy block that holds the bundle JSON.
 - Every bundle is a Sigstore bundle, version 0.3, with a DSSE envelope around an in-toto statement.
 - A release attestation exists for an immutable release. The release JSON has an `immutable` field.
   GitHub signs it itself, with its own CA and an RFC 3161 timestamp, and with no transparency log
@@ -54,8 +55,8 @@ Facts that the design depends on, checked against the live APIs on 2027-01-01:
 
 ### Default
 
-1. `ubi` picks an asset and downloads it as it does now. It computes the SHA-256 of the download as
-   it writes it.
+1. `ubi` picks an asset and downloads it as it does now. Then it computes the SHA-256 of the
+   download.
 2. It collects every signed check that applies (see "The Checks" below).
 3. If any check fails, the install fails. The downloaded file is never unpacked.
 4. If at least one check passes, and none fails, the install carries on. `ubi` logs what it checked
@@ -66,10 +67,18 @@ A release that GitHub marks as immutable must have a release attestation. If the
 that is a failure, not "nothing to check". Otherwise someone could swap an asset and get past the
 check by not having an attestation for the new file.
 
+The default does not catch a swapped asset on a release that is not immutable. The lookup is by the
+digest of the download, so a swapped file has no attestations, and that looks the same as a project
+that never made any. GitHub's `immutable` flag is also not signed. Only `--require-attestation`
+closes this gap.
+
 If the attestation lookup itself fails, for example because of the rate limit, then:
 
 - For an immutable release, or with `--require-attestation`, the install fails.
 - Otherwise `ubi` logs a warning and carries on.
+
+An attestation that `ubi` can't download or parse counts as a failed lookup, unless another
+attestation for the file verifies. Then `ubi` logs a warning about the one it could not read.
 
 ### `--require-attestation`
 
@@ -83,8 +92,10 @@ example when the trust root can't be refreshed on a network with no access to th
 
 ### `--self-upgrade`
 
-This always requires a release attestation. The releases of `ubi` have been immutable since v0.13.0.
-`--no-verify` conflicts with `--self-upgrade`.
+This requires an attestation, as with `--require-attestation`. The releases of `ubi` have been
+immutable since v0.13.0, so each one has a release attestation. `--no-verify` can be passed with
+`--self-upgrade`, and turns the check off. Without that, someone whose network can't reach the TUF
+servers would have no way to upgrade this way.
 
 ### Other modes
 
@@ -97,24 +108,28 @@ This always requires a release attestation. The releases of `ubi` have been immu
 
 All Sigstore checks verify the certificate chain against a trust root, the signature on the DSSE
 envelope or the file, and the proof of when the signature was made. For the public Sigstore instance
-that is a Rekor entry and an SCT. For GitHub's own instance it is an RFC 3161 signed timestamp.
-`ubi` picks which of the two to use from the issuer of the leaf certificate, as `gh` does.
+that is a Rekor entry and an SCT. For GitHub's own instance it is an RFC 3161 signed timestamp. A
+release attestation always comes from GitHub's instance. For a build provenance attestation, `ubi`
+uses the public instance when the bundle has a Rekor entry, and GitHub's when it has none. A bundle
+is fully checked against the root of the instance that was picked, so one that lies about this does
+not verify.
 
 ### GitHub release attestation
 
-Runs when the forge is GitHub with the default API URL. `ubi` keeps entries where `initiator` is
-`github` and the predicate type is the release type. One must pass all of these:
+Runs when the forge is GitHub with the default API URL. `ubi` looks at every attestation whose
+signed statement has the release predicate type. One must pass all of these:
 
 - It chains to GitHub's trust root and has a valid signed timestamp.
 - The certificate SAN is `https://dotcom.releases.github.com`.
 - The predicate's `repository` is the project, compared without regard to case.
-- The predicate's `tag` is the tag of the picked release.
+- The predicate's `tag` is the tag the user asked for. When they asked for none, it is the tag of
+  the picked release, which comes from the unsigned release info.
 - The statement has a subject whose SHA-256 is the hash of the download.
 
 ### GitHub build provenance
 
-Runs in the same case, from the same lookup response. `ubi` keeps entries where `initiator` is
-`user` and the predicate type is SLSA provenance v1. If there are none, this check does not apply.
+Runs in the same case, from the same lookup response. `ubi` looks at every attestation whose signed
+statement has the SLSA provenance v1 predicate type. If there are none, this check does not apply.
 If there are some, one must pass all of these:
 
 - It chains to the trust root for its instance, with the proof that instance uses.
@@ -171,7 +186,10 @@ small requests to the TUF server on each install that needs the refresh. A cache
 look in phase 2, now that we know the refresh is the common case for GitHub.
 
 The TUF client docs say to set timeouts on the HTTP client, so that a bad mirror can't hang the
-fetch. The `reqwest` client that `ubi` builds has none today.
+fetch. The `reqwest` client that `ubi` builds has none, so the fetch uses its own client with one.
+
+When the fetch fails, `ubi` logs a warning, and the error for the check that then fails says that
+the built-in root may be too old and why the fetch failed.
 
 This has to ship in the same release that turns checks on by default. Without it, release
 attestations would fail to verify most of the time.
@@ -197,8 +215,9 @@ attestations would fail to verify most of the time.
 | `--cosign-issuer`       | `UBI_COSIGN_ISSUER`       |
 
 - `--require-attestation` and `--no-verify` conflict with each other.
+- `--require-attestation` conflicts with `--url`.
 - `--cosign-identity` and `--cosign-issuer` must be passed together.
-- All four conflict with `--self-upgrade` and `--completion`.
+- All four conflict with `--completion`. All but `--no-verify` conflict with `--self-upgrade`.
 
 ## Why `sigstore-verify`
 
@@ -224,15 +243,14 @@ The crate is before 1.0 and its API breaks often, so the version is pinned to on
 - `ubi/src/forge.rs`: `Release` also reads `tag_name` and `immutable`. `fetch_assets` and
   `fetch_assets_with_min_age` return the tag, the immutable flag, and the whole asset list, not just
   the list.
-- `ubi/src/ubi.rs`: `asset()` keeps the release info next to the picked asset. `download_asset`
-  hashes the file as it writes it and puts the hash in `Download`. `install_binary` calls the
-  verifier between the download and the install.
-- `ubi/src/verify.rs` (new): decides which checks apply, runs them, and turns the results into one
-  outcome using the rules in "Behavior".
+- `ubi/src/ubi.rs`: `asset_and_release()` returns the release info next to the picked asset.
+  `install_binary` calls the verifier between the download and the install.
+- `ubi/src/verify.rs` (new): hashes the download, decides which checks apply, runs them, and turns
+  the results into one outcome using the rules in "Behavior".
 - `ubi/src/verify/github.rs` (new): the attestation lookup, the `bundle_url` fetch with snappy
   decoding, and the two GitHub policies. The lookup goes to the API with the token. The `bundle_url`
-  fetch goes through `maybe_add_token_header_for_download`, so the token is not sent to the blob
-  host.
+  fetch never sends the token, has a timeout, and stops reading at a size limit, since an unsigned
+  response picks the host.
 - `ubi/src/verify/cosign.rs` (new): finds bundle assets, parses checksum files, and holds the
   expected signer rules.
 - `ubi/src/verify/trust_root.rs` (new): the built-in roots and the TUF refresh.
@@ -279,7 +297,20 @@ The crate is before 1.0 and its API breaks often, so the version is pinned to on
   per hour, from 60 to 30.
 - On by default means a bug in a check can block installs. `--no-verify` is the way out, and the
   error messages should name it.
-- A build provenance attestation from a private repo has not been tested, only read about.
+- A build provenance attestation from a private repo has not been tested, only read about. No test
+  runs the code path for one, since there is no bundle to use as a fixture.
+- A bundle that verifies against the built-in root never causes a refresh. The built-in root for
+  GitHub lists a CA with no end date that the root from TUF has since retired. So a retired CA stays
+  trusted until `sigstore-verify` is updated. Fetching the root on every install would fix this at
+  the cost of a few more requests each time.
+- Both GitHub checks compare repo names. After a repo is renamed, someone who still uses the old
+  name gets a failure, since GitHub redirects the API requests but the attestation has the new name.
+  The error says to use the new name.
+- The checks do not compare the name of the asset with the subject names in the statement, only the
+  digest. Someone who controls the API responses could serve one signed asset of a release under the
+  name of another.
+- With the default features, a self-upgrade needs the TUF fetch to work most of the time. On a
+  network that blocks it, the user has to pass `--no-verify`.
 
 ## Left Out
 

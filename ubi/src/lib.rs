@@ -211,6 +211,44 @@
 //! This order counts for more than an exact name, so `precious-x86_64.exe` beats `precious.cmd`.
 //! An exact name only wins over a partial match with the same extension.
 //!
+//! ## Verifying Signed Attestations
+//!
+//! With the `attestations` feature, which is on by default, `ubi` checks any signed attestation it
+//! can find for a release asset before it installs from it. An attestation is a signed statement
+//! about a file, which names the file by its SHA-256 digest. If an attestation does not verify,
+//! [`Ubi::install_binary`] returns an error and installs nothing.
+//!
+//! For now, `ubi` can only check attestations for projects on github.com. There are two kinds:
+//!
+//! * Release attestations. GitHub signs one of these itself for every immutable release. It lists
+//!   every asset in the release, and says which repo and tag the release is for. `ubi` checks that
+//!   GitHub signed it, and that it is for the project and tag being installed.
+//! * Build provenance attestations. A project makes these in a GitHub Actions workflow, with the
+//!   `actions/attest-build-provenance` action. `ubi` checks that the attestation was signed for a
+//!   workflow run in the project's own repo.
+//!
+//! Most projects have neither of these, so by default it is not an error when there is nothing to
+//! check. It is an error when GitHub says that a release is immutable but there is no release
+//! attestation for the asset, or when you call [`UbiBuilder::require_attestation`] and no
+//! attestation verifies.
+//!
+//! `ubi` looks up attestations by the digest of the file it downloaded. If someone swaps a file on
+//! a release that is not immutable, the new file has no attestations, which looks the same as a
+//! project that never made any. So the default only protects an install from an immutable release.
+//! Call [`UbiBuilder::require_attestation`] for a project that you know has attestations.
+//!
+//! Looking up attestations takes one more request to the GitHub API for each install. If that
+//! request fails, `ubi` logs a warning and carries on, unless the release is immutable or you
+//! called [`UbiBuilder::require_attestation`].
+//!
+//! To check a signature, `ubi` needs a trust root, which is the set of signing keys that GitHub and
+//! Sigstore use. It has one built in, and when that one is too old, it fetches the current one
+//! from `tuf-repo.github.com` or `tuf-repo-cdn.sigstore.dev`.
+//!
+//! There are no checks when you set a `url`, for GitLab and Forgejo, for GitHub Enterprise Server,
+//! or for GitHub Enterprise Cloud with data residency. Call [`UbiBuilder::skip_verification`] to
+//! turn the checks off.
+//!
 //! ## Features
 //!
 //! This crate offers these features:
@@ -233,6 +271,8 @@ mod test;
 #[cfg(test)]
 mod test_log;
 mod ubi;
+#[cfg(feature = "attestations")]
+mod verify;
 
 pub use crate::{builder::UbiBuilder, forge::ForgeType, ubi::Ubi};
 

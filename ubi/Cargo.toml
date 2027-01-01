@@ -25,7 +25,11 @@ platforms.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true
+serde_json = { workspace = true, optional = true }
 sevenz-rust2.workspace = true
+sha2 = { workspace = true, optional = true }
+sigstore-verify = { workspace = true, optional = true }
+snap = { workspace = true, optional = true }
 strum.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
@@ -37,7 +41,12 @@ zip.workspace = true
 zstd.workspace = true
 
 [features]
-default = ["rustls-tls"]
+default = ["attestations", "rustls-tls"]
+## enables checking the signed attestations for a release asset before installing from it. This
+## adds the `sigstore-verify` crate, which always uses `aws-lc-rs` for its crypto, even when you
+## pick one of the `native-tls` features. It needs Rust 1.86 or newer. Without this feature, `ubi`
+## checks nothing, and `UbiBuilder::require_attestation` makes `UbiBuilder::build` return an error.
+attestations = ["dep:serde_json", "dep:sha2", "dep:sigstore-verify", "dep:snap"]
 ## enables the `rustls` feature for the `reqwest` crate, which uses `aws-lc-rs` as the crypto
 ## provider unless the application has installed another one as the `rustls` default. Building
 ## `aws-lc-rs` needs a C compiler, and on 32-bit x86 Windows it needs NASM too. On NetBSD it needs

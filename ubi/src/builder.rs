@@ -3,7 +3,7 @@ use crate::{
     forge::{redacted, ForgeType},
     installer::{ArchiveInstaller, ExeInstaller, Installer},
     picker::AssetPicker,
-    ubi::Ubi,
+    ubi::{Ubi, VerifyMode},
 };
 use anyhow::{anyhow, Context, Result};
 use log::debug;
@@ -16,6 +16,7 @@ use std::{
     env,
     path::{Path, PathBuf},
     str::FromStr,
+    time::Duration,
 };
 use url::Url;
 use which::which;
@@ -40,6 +41,19 @@ pub struct UbiBuilder<'a> {
     forge: Option<ForgeType>,
     min_age_days: Option<u32>,
     send_token_to_asset_links: bool,
+    verify: VerifyChoice,
+}
+
+// What the caller has asked for about attestations. Two `bool` fields would say the same thing, but
+// the struct has enough of those already.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum VerifyChoice {
+    #[default]
+    NotSet,
+    Require,
+    Skip,
+    // The caller asked for both, which `build` rejects.
+    RequireAndSkip,
 }
 
 // Debug output ends up in logs and panic messages, so we hide the token.
@@ -62,6 +76,7 @@ impl std::fmt::Debug for UbiBuilder<'_> {
             .field("forge", &self.forge)
             .field("min_age_days", &self.min_age_days)
             .field("send_token_to_asset_links", &self.send_token_to_asset_links)
+            .field("verify", &self.verify)
             .finish()
     }
 }
@@ -212,6 +227,44 @@ impl<'a> UbiBuilder<'a> {
         self
     }
 
+    /// Fail the install unless the release asset has a signed attestation that verifies.
+    ///
+    /// By default, `ubi` checks any signed attestation that it finds for a release asset, and an
+    /// attestation that does not verify stops the install. But most projects have no attestations,
+    /// so it is not an error when there is nothing to check. With this set, it is. Use this when
+    /// you know that a project has attestations for its releases, so that a release without one
+    /// is treated as a problem.
+    ///
+    /// For now, `ubi` can only check attestations for projects on `github.com`. See the crate docs
+    /// for the details.
+    ///
+    /// You cannot set this with the `url` option or with `skip_verification`. It is an error to
+    /// set this when the crate is built without the `attestations` feature.
+    #[must_use]
+    pub fn require_attestation(mut self) -> Self {
+        self.verify = match self.verify {
+            VerifyChoice::NotSet | VerifyChoice::Require => VerifyChoice::Require,
+            VerifyChoice::Skip | VerifyChoice::RequireAndSkip => VerifyChoice::RequireAndSkip,
+        };
+        self
+    }
+
+    /// Install without checking any signed attestations. With this set, `ubi` does not ask the
+    /// forge for attestations at all.
+    ///
+    /// This is the way out when a check can't work, for example on a network that can't reach the
+    /// servers that `ubi` gets the current trust roots from.
+    ///
+    /// You cannot set this with `require_attestation`.
+    #[must_use]
+    pub fn skip_verification(mut self) -> Self {
+        self.verify = match self.verify {
+            VerifyChoice::NotSet | VerifyChoice::Skip => VerifyChoice::Skip,
+            VerifyChoice::Require | VerifyChoice::RequireAndSkip => VerifyChoice::RequireAndSkip,
+        };
+        self
+    }
+
     /// Set a token to use for API requests. If this is not set, then `ubi` will look for a token in
     /// the appropriate env var:
     ///
@@ -313,6 +366,7 @@ impl<'a> UbiBuilder<'a> {
         if self.send_token_to_asset_links && self.url.is_some() {
             return Err(anyhow!("You cannot set send_token_to_asset_links with url"));
         }
+        let verify_mode = self.verify_mode()?;
         if let Some(days) = self.min_age_days {
             if self.url.is_some() {
                 return Err(anyhow!("You cannot set min_age_days with url"));
@@ -381,10 +435,29 @@ impl<'a> UbiBuilder<'a> {
                 self.extract_all,
             ),
             installer,
-            reqwest_client()?,
+            reqwest_client(None)?,
             self.min_age_days,
             self.send_token_to_asset_links,
+            verify_mode,
         ))
+    }
+
+    fn verify_mode(&self) -> Result<VerifyMode> {
+        match self.verify {
+            VerifyChoice::NotSet => Ok(VerifyMode::WhenPresent),
+            VerifyChoice::Skip => Ok(VerifyMode::Skip),
+            VerifyChoice::RequireAndSkip => Err(anyhow!(
+                "You cannot set require_attestation and skip_verification"
+            )),
+            VerifyChoice::Require if self.url.is_some() => {
+                Err(anyhow!("You cannot set require_attestation with url"))
+            }
+            VerifyChoice::Require if !cfg!(feature = "attestations") => Err(anyhow!(
+                "You cannot set require_attestation because ubi was built without the \
+                 attestations feature"
+            )),
+            VerifyChoice::Require => Ok(VerifyMode::Require),
+        }
     }
 
     fn new_installer(&self, project_name: &str, platform: &Platform) -> Result<Box<dyn Installer>> {
@@ -615,8 +688,11 @@ fn platform_is_musl(platform: &Platform) -> bool {
     output.status.success() && String::from_utf8_lossy(&output.stdout).contains("musl")
 }
 
-fn reqwest_client() -> Result<Client> {
-    let builder = Client::builder().gzip(true);
+pub(crate) fn reqwest_client(timeout: Option<Duration>) -> Result<Client> {
+    let mut builder = Client::builder().gzip(true);
+    if let Some(timeout) = timeout {
+        builder = builder.timeout(timeout);
+    }
 
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -646,6 +722,50 @@ mod test {
         assert_eq!(
             err.to_string(),
             "You cannot set send_token_to_asset_links with url"
+        );
+    }
+
+    #[test]
+    fn require_attestation_with_url_is_an_error() {
+        let err = UbiBuilder::new()
+            .url("https://example.com/owner/repo/file.tar.gz")
+            .require_attestation()
+            .build()
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "You cannot set require_attestation with url"
+        );
+    }
+
+    #[test]
+    fn require_attestation_with_skip_verification_is_an_error() {
+        let err = UbiBuilder::new()
+            .project("houseabsolute/precious")
+            .require_attestation()
+            .skip_verification()
+            .build()
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "You cannot set require_attestation and skip_verification"
+        );
+    }
+
+    // Without the feature there is nothing to check an attestation with, so asking for one to be
+    // required can't be honored.
+    #[cfg(not(feature = "attestations"))]
+    #[test]
+    fn require_attestation_without_the_feature_is_an_error() {
+        let err = UbiBuilder::new()
+            .project("houseabsolute/precious")
+            .require_attestation()
+            .build()
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "You cannot set require_attestation because ubi was built without the attestations \
+             feature"
         );
     }
 

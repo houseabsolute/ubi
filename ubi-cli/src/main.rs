@@ -266,6 +266,37 @@ fn cmd() -> Command {
                 )),
             "UBI_SEND_TOKEN_TO_ASSET_LINKS",
         ))
+        .arg(bool_env_arg(
+            Arg::new("require-attestation")
+                .long("require-attestation")
+                .action(ArgAction::SetTrue)
+                .value_parser(BoolishValueParser::new())
+                .conflicts_with_all(["no-verify", "url"])
+                .help(concat!(
+                    "Fail unless the release asset has a signed attestation that verifies. By",
+                    " default, ubi checks any signed attestation it finds for a release asset,",
+                    " and one that does not verify stops the install, but it is not an error",
+                    " when there is nothing to check. Use this when you know that a project has",
+                    " attestations for its releases. For now, ubi can only check attestations",
+                    " for projects on github.com. You cannot pass this when `--no-verify` or",
+                    " `--url` is passed.",
+                )),
+            "UBI_REQUIRE_ATTESTATION",
+        ))
+        .arg(bool_env_arg(
+            Arg::new("no-verify")
+                .long("no-verify")
+                .action(ArgAction::SetTrue)
+                .value_parser(BoolishValueParser::new())
+                .conflicts_with("require-attestation")
+                .help(concat!(
+                    "Install without checking any signed attestations. Use this when a check",
+                    " can't work, for example on a network that can't reach the servers that ubi",
+                    " gets the current trust roots from. You cannot pass this when",
+                    " `--require-attestation` is passed.",
+                )),
+            "UBI_NO_VERIFY",
+        ))
         .arg(env_arg(
             Arg::new("color")
                 .long("color")
@@ -294,15 +325,17 @@ fn cmd() -> Command {
                     "matching-regex",
                     "project",
                     "rename-exe-to",
+                    "require-attestation",
                     "send-token-to-asset-links",
                     "tag",
                     "url",
                 ])
                 .action(ArgAction::SetTrue)
                 .help(concat!(
-                    "Use ubi to upgrade to the latest version of ubi. You can pass",
-                    " `--min-age-days` with this, but not flags that choose what to install or",
-                    " where.",
+                    "Use ubi to upgrade to the latest version of ubi. This requires the new",
+                    " release to have a signed attestation that verifies, unless you pass",
+                    " `--no-verify`. You can also pass `--min-age-days` with this, but not flags",
+                    " that choose what to install or where.",
                 )),
         )
         .arg(
@@ -318,8 +351,10 @@ fn cmd() -> Command {
                     "matching",
                     "matching-regex",
                     "min-age-days",
+                    "no-verify",
                     "project",
                     "rename-exe-to",
+                    "require-attestation",
                     "self-upgrade",
                     "send-token-to-asset-links",
                     "tag",
@@ -451,6 +486,7 @@ fn make_ubi(
         return self_upgrade_ubi(
             &ubi_exe_path,
             matches.get_one::<u32>("min-age-days").copied(),
+            matches.get_flag("no-verify"),
             cfg!(target_os = "windows"),
         );
     }
@@ -497,6 +533,12 @@ fn make_ubi(
     if matches.get_flag("send-token-to-asset-links") {
         builder = builder.send_token_to_asset_links();
     }
+    if matches.get_flag("require-attestation") {
+        builder = builder.require_attestation();
+    }
+    if matches.get_flag("no-verify") {
+        builder = builder.skip_verification();
+    }
 
     Ok((builder.build()?, None))
 }
@@ -523,6 +565,7 @@ fn resolve_exe_symlinks(path: &Path) -> Result<PathBuf> {
 fn self_upgrade_ubi(
     ubi_exe_path: &Path,
     min_age_days: Option<u32>,
+    no_verify: bool,
     is_windows: bool,
 ) -> Result<(Ubi<'static>, Option<OldExe>)> {
     // The user may have installed ubi under another name, like `ubi-bin`, so we install the new
@@ -555,6 +598,15 @@ fn self_upgrade_ubi(
         .project("houseabsolute/ubi")
         .install_dir(install_dir)
         .rename_exe_to(install_name);
+    // Every release of ubi since v0.13.0 is an immutable release, which GitHub signs an attestation
+    // for. So a release with no attestation is either too old to upgrade to this way, or something
+    // is wrong with it. The check needs servers that some networks block, and a user there still
+    // has to be able to upgrade, so they can turn it off.
+    builder = if no_verify {
+        builder.skip_verification()
+    } else {
+        builder.require_attestation()
+    };
     if let Some(days) = min_age_days {
         builder = builder.min_age_days(days);
     }
@@ -841,8 +893,10 @@ mod tests {
         "UBI_MATCHING",
         "UBI_MATCHING_REGEX",
         "UBI_MIN_AGE_DAYS",
+        "UBI_NO_VERIFY",
         "UBI_PROJECT",
         "UBI_RENAME_EXE",
+        "UBI_REQUIRE_ATTESTATION",
         "UBI_SEND_TOKEN_TO_ASSET_LINKS",
         "UBI_TAG",
         "UBI_URL",
@@ -1192,6 +1246,9 @@ mod tests {
     #[case::rename_exe(&["--rename-exe", "foo"])]
     #[case::api_base_url(&["--api-base-url", "https://example.com"])]
     #[case::send_token_to_asset_links(&["--send-token-to-asset-links"])]
+    // A self-upgrade requires an attestation unless `--no-verify` is passed, so this can't change
+    // anything.
+    #[case::require_attestation(&["--require-attestation"])]
     #[serial]
     fn self_upgrade_conflicts_with(#[case] args: &[&str]) {
         let _guard = EnvGuard::new(&[]);
@@ -1238,8 +1295,10 @@ mod tests {
     #[case::matching(&["--matching", "musl"])]
     #[case::matching_regex(&["--matching-regex", "x"])]
     #[case::min_age_days(&["--min-age-days", "7"])]
+    #[case::no_verify(&["--no-verify"])]
     #[case::project(&["--project", "houseabsolute/precious"])]
     #[case::rename_exe(&["--rename-exe", "foo"])]
+    #[case::require_attestation(&["--require-attestation"])]
     #[case::self_upgrade(&["--self-upgrade"])]
     #[case::send_token_to_asset_links(&["--send-token-to-asset-links"])]
     #[case::tag(&["--tag", "v1.2.3"])]
@@ -1251,6 +1310,83 @@ mod tests {
             .try_get_matches_from(["ubi", "--completion", "fish"].iter().chain(args))
             .unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[rstest::rstest]
+    #[case::url(&["--url", "https://example.com/some/file.tar.gz", "--require-attestation"])]
+    #[case::no_verify(&[
+        "--project",
+        "houseabsolute/precious",
+        "--require-attestation",
+        "--no-verify",
+    ])]
+    #[serial]
+    fn require_attestation_conflicts_with(#[case] args: &[&str]) {
+        let _guard = EnvGuard::new(&[]);
+        let err = cmd()
+            .try_get_matches_from(["ubi"].iter().chain(args))
+            .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[rstest::rstest]
+    #[case::default(&[], &[], "verify_mode: WhenPresent")]
+    #[case::require_flag(&[], &["--require-attestation"], "verify_mode: Require")]
+    #[case::require_env(&[("UBI_REQUIRE_ATTESTATION", "1")], &[], "verify_mode: Require")]
+    #[case::no_verify_flag(&[], &["--no-verify"], "verify_mode: Skip")]
+    #[case::no_verify_env(&[("UBI_NO_VERIFY", "1")], &[], "verify_mode: Skip")]
+    // A falsy value means the flag is not set.
+    #[case::no_verify_off_in_env(&[("UBI_NO_VERIFY", "0")], &[], "verify_mode: WhenPresent")]
+    #[serial]
+    fn verify_flags_reach_the_builder(
+        #[case] env: &[(&str, &str)],
+        #[case] args: &[&str],
+        #[case] expect: &str,
+    ) {
+        let _guard = EnvGuard::new(env);
+        let matches = cmd()
+            .try_get_matches_from(
+                ["ubi", "--project", "houseabsolute/precious"]
+                    .iter()
+                    .chain(args),
+            )
+            .unwrap();
+        let (ubi, _) = make_ubi(&matches, || Err(std::io::Error::other("not used"))).unwrap();
+        // `Ubi` has no getter for this, so we look at its debug output. The debug output is not in
+        // the failure message, so a failed test can't print anything else from the `Ubi`.
+        let debug = format!("{ubi:?}");
+        assert!(debug.contains(expect), "the Ubi does not have `{expect}`");
+    }
+
+    // The releases of ubi are immutable, so each one has an attestation from GitHub. A release
+    // without one is not something a self-upgrade should install. But the check can't work on a
+    // network that blocks the trust root servers, so `--no-verify` turns it off.
+    #[rstest::rstest]
+    #[case::default(&[], &[], "verify_mode: Require")]
+    #[case::no_verify_flag(&[], &["--no-verify"], "verify_mode: Skip")]
+    #[case::no_verify_env(&[("UBI_NO_VERIFY", "1")], &[], "verify_mode: Skip")]
+    #[case::no_verify_off_in_env(&[("UBI_NO_VERIFY", "0")], &[], "verify_mode: Require")]
+    #[case::no_verify_empty_in_env(&[("UBI_NO_VERIFY", "")], &[], "verify_mode: Require")]
+    #[serial]
+    fn self_upgrade_verify_mode(
+        #[case] env: &[(&str, &str)],
+        #[case] args: &[&str],
+        #[case] expect: &str,
+    ) {
+        let _guard = EnvGuard::new(env);
+        let matches = cmd()
+            .try_get_matches_from(["ubi", "--self-upgrade"].iter().chain(args))
+            .unwrap();
+        let td = tempfile::tempdir().unwrap();
+        let exe_path = td.path().join("ubi");
+        // On Windows, a self-upgrade moves the current exe aside before installing, so it has to
+        // exist.
+        std::fs::write(&exe_path, "").unwrap();
+        let (ubi, _) = make_ubi(&matches, || Ok(exe_path.clone())).unwrap();
+        // `Ubi` has no getter for this, so we look at its debug output. The debug output is not in
+        // the failure message, so a failed test can't print anything else from the `Ubi`.
+        let debug = format!("{ubi:?}");
+        assert!(debug.contains(expect), "the Ubi does not have `{expect}`");
     }
 
     #[rstest::rstest]
@@ -1344,7 +1480,7 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
 
         let exe_path = Path::new("/some/dir").join(std::ffi::OsStr::from_bytes(b"ubi-\xff"));
-        let Err(err) = self_upgrade_ubi(&exe_path, None, false) else {
+        let Err(err) = self_upgrade_ubi(&exe_path, None, false, false) else {
             panic!("expected an error for a name that is not valid UTF-8");
         };
         assert!(
@@ -1370,7 +1506,7 @@ mod tests {
         let exe_path = td.path().join(exe_name);
         std::fs::write(&exe_path, "old")?;
 
-        let (ubi, old_exe) = self_upgrade_ubi(&exe_path, None, true)?;
+        let (ubi, old_exe) = self_upgrade_ubi(&exe_path, None, false, true)?;
         assert_eq!(old_exe.is_some(), moves_aside);
         assert_eq!(exe_path.exists(), !moves_aside);
         assert!(td.path().join(OLD_EXE_NAME).exists());

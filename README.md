@@ -96,8 +96,10 @@ The `ubi` CLI tool takes the following command line flags:
 | `--forge <forge>`                         | `UBI_FORGE`                     | enum (string)    | no                                                                            | The forge to use. If this isn't set, then the value of `--project` or `--url` will be checked for codeberg.org (Forgejo) or gitlab.com (GitLab). If this contains any other domain _or_ if it does not have a domain at all, then the default is GitHub. \[possible values: `forgejo`, `github`, `gitlab`\]                                                                                                                                                                                                                                                                                                                                                                      |
 | `--api-base-url <api-base-url>`           | `UBI_API_BASE_URL`              | string           | no                                                                            | The base URL for the forge site's API. This is useful for testing or if you want to operate against an Enterprise version of GitHub or GitLab. This should be the full URL to the root of the API, such as `https://github.my-corp.example.com/api/v3` for GitHub Enterprise or `https://gitlab.my-corp.example.com/api/v4` for GitLab. If the forge lives under a path, like `https://my-corp.example.com/gitlab/api/v4`, then `ubi` strips that path from a project URL or `--url` on the same host before it looks for the project name.                                                                                                                                      |
 | `--send-token-to-asset-links`             | `UBI_SEND_TOKEN_TO_ASSET_LINKS` | boolean          | no                                                                            | Send the forge token with a release asset download even when the asset's link points to another host. By default, the token only goes to the forge's own API and project URLs. Use this for a self-hosted GitLab or Forgejo server whose asset links use its external URL when you reach its API at another URL, like an internal host name. Only use this with a forge and project you trust, since anyone who can edit a release can point its asset links at any host. This includes plain `http` links, where anyone on the network path can read the token. You cannot pass `--url` with this flag.                                                                         |
+| `--require-attestation`                   | `UBI_REQUIRE_ATTESTATION`       | boolean          | no                                                                            | Fail unless the release asset has a signed attestation that verifies. By default, `ubi` checks any signed attestation it finds for a release asset, and one that does not verify stops the install, but it is not an error when there is nothing to check. Use this when you know that a project has attestations for its releases. For now, `ubi` can only check attestations for projects on github.com. See [Verifying Signed Attestations](#verifying-signed-attestations) for details. You cannot pass `--no-verify` or `--url` with this flag.                                                                                                                             |
+| `--no-verify`                             | `UBI_NO_VERIFY`                 | boolean          | no                                                                            | Install without checking any signed attestations. Use this when a check can't work, for example on a network that can't reach the servers that `ubi` gets the current trust roots from. You can pass this with `--self-upgrade`. You cannot pass `--require-attestation` with this flag.                                                                                                                                                                                                                                                                                                                                                                                         |
 | `--color <color>`                         | `UBI_COLOR`                     | enum (string)    | no                                                                            | When to colorize output. The default, `auto`, colorizes output when stderr is a terminal and the `NO_COLOR` environment variable is not set. Setting `NO_COLOR` to the empty string or to `0` is treated as not setting it at all. \[possible values: `auto`, `always`, `never`\]                                                                                                                                                                                                                                                                                                                                                                                                |
-| `--self-upgrade`                          |                                 | boolean          | no (but you must pass this, `--project`, `--url`, or `--completion`)          | Use ubi to upgrade to the latest version of ubi. The `--api-base-url`, `--exe`, `--extract-all`, `--forge`, `--in`, `--matching`, `--matching-regex`, `--project`, `--rename-exe`, `--send-token-to-asset-links`, `--tag`, and `--url` args cannot be passed with this flag, and setting one of their env vars is an error too. You can pass `--min-age-days` or set `UBI_MIN_AGE_DAYS`.                                                                                                                                                                                                                                                                                         |
+| `--self-upgrade`                          |                                 | boolean          | no (but you must pass this, `--project`, `--url`, or `--completion`)          | Use ubi to upgrade to the latest version of ubi. The `--api-base-url`, `--exe`, `--extract-all`, `--forge`, `--in`, `--matching`, `--matching-regex`, `--project`, `--rename-exe`, `--require-attestation`, `--send-token-to-asset-links`, `--tag`, and `--url` args cannot be passed with this flag, and setting one of their env vars is an error too. You can pass `--min-age-days` or set `UBI_MIN_AGE_DAYS`, and you can pass `--no-verify` or set `UBI_NO_VERIFY`.                                                                                                                                                                                                         |
 | `--completion <shell>`                    |                                 | enum (string)    | no (but you must pass this, `--project`, `--url`, or `--self-upgrade`)        | Print the completion script for the given shell, which is one of `bash`, `carapace`, `elvish`, `fish`, `nushell`, `powershell`, or `zsh`. You cannot pass `--self-upgrade` or any flag that chooses what to install or where with this flag. The `UBI_*` env vars are ignored with this flag.                                                                                                                                                                                                                                                                                                                                                                                    |
 | `-v`, `--verbose`                         |                                 | boolean          | no                                                                            | Enable verbose output.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `-d`, `--debug`                           |                                 | boolean          | no                                                                            | Enable debugging output.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -135,9 +137,10 @@ cannot be set through environment variables.
 
 Also note that `--self-upgrade` conflicts with `--api-base-url`, `--exe`, `--extract-all`,
 `--forge`, `--in`, `--matching`, `--matching-regex`, `--project`, `--rename-exe`,
-`--send-token-to-asset-links`, `--tag`, and `--url`, so if any of the corresponding environment
-variables are set in your shell, `ubi --self-upgrade` will fail with a conflict error. If you have
-one of these set in your shell profile, unset it for the duration of the command:
+`--require-attestation`, `--send-token-to-asset-links`, `--tag`, and `--url`, so if any of the
+corresponding environment variables are set in your shell, `ubi --self-upgrade` will fail with a
+conflict error. If you have one of these set in your shell profile, unset it for the duration of the
+command:
 
 ```sh
 env -u UBI_PROJECT -u UBI_IN ubi --self-upgrade
@@ -190,6 +193,60 @@ those downloads, so a private asset fails to download. Pass `--send-token-to-ass
 the token to every asset link the forge gives `ubi`. Only do this for a forge and project you trust,
 since anyone who can edit a release can point its asset links at any host. This includes plain
 `http` links, where anyone on the network path can read the token.
+
+## Verifying Signed Attestations
+
+Before `ubi` installs from a release asset, it checks any signed attestation it can find for that
+asset. An attestation is a signed statement about a file, which names the file by its SHA-256
+digest. `ubi` checks the signature, who signed it, and what it says. If an attestation does not
+verify, `ubi` stops and installs nothing.
+
+For now, `ubi` can only check attestations for projects on github.com. There are two kinds:
+
+- **Release attestations.** GitHub signs one of these itself for every
+  [immutable release](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases).
+  It lists every asset in the release, and says which repo and tag the release is for. `ubi` checks
+  that GitHub signed it, and that it is for the project and tag you are installing from. This shows
+  that the file you downloaded is the one that was in the release when it was published.
+- **Build provenance attestations.** A project makes these in a GitHub Actions workflow, with the
+  [`actions/attest-build-provenance`](https://github.com/actions/attest-build-provenance) action.
+  `ubi` checks that the attestation was signed for a workflow run in the project's own repo. This
+  shows that the file was built by the project's CI, and not built somewhere else and then uploaded.
+
+Most projects have neither of these, so by default it is not an error when there is nothing to
+check. There are two cases where it is:
+
+- GitHub says that a release is immutable, but there is no release attestation for the asset.
+- You pass `--require-attestation`. Then the install fails unless at least one attestation verifies.
+
+The default has a limit that you should know about. `ubi` looks up attestations by the digest of the
+file it downloaded. If someone swaps a file on a release that is not immutable, the new file has no
+attestations, and to `ubi` that looks the same as a project that never made any. So the default only
+protects you when the release is immutable. If you know that a project has attestations for its
+releases, pass `--require-attestation`, so that a file without one is an error.
+
+Looking up attestations takes one more request to the GitHub API for each install. If that request
+fails, for example because you hit the API rate limit, `ubi` prints a warning and carries on. But
+for an immutable release, or with `--require-attestation`, it stops.
+
+To check a signature, `ubi` needs to know which signing keys GitHub and Sigstore use. This set of
+keys is called a trust root, and it changes a few times a year. `ubi` has one built in, and when
+that one is too old, it fetches the current one from `tuf-repo.github.com` or
+`tuf-repo-cdn.sigstore.dev`. What it fetches is itself signed, and `ubi` checks that too. The
+built-in one for GitHub is too old most of the time, so a network that blocks these hosts makes the
+check fail for an immutable release. `ubi` prints a warning when the fetch fails.
+
+`ubi` does not check attestations in these cases:
+
+- With `--url`, since `ubi` does not ask the forge about the release at all.
+- For GitLab and Forgejo, which have no attestations for release assets.
+- For GitHub Enterprise Server, which has no attestation API, and for GitHub Enterprise Cloud with
+  data residency (`ghe.com`).
+
+With `--require-attestation`, an install in one of the last two cases fails.
+
+If a check fails and you are sure that the release is fine, you can pass `--no-verify` to install
+without any checks.
 
 ## Installed Executable Naming
 
@@ -410,6 +467,11 @@ doesn't exist.
 You can run `ubi --self-upgrade` to upgrade `ubi` using `ubi`. Note that you must have write
 permissions to the directory containing `ubi` for this to work.
 
+A self-upgrade requires the new release to have a signed attestation that verifies, as if you had
+passed `--require-attestation`. Every release of `ubi` since v0.13.0 is an immutable release, so
+GitHub has signed an attestation for it. If the check can't work on your network, you can run
+`ubi --self-upgrade --no-verify` to upgrade without it. Setting `UBI_NO_VERIFY` does the same.
+
 On Windows, this leaves behind a file named `ubi-old.exe` that must be deleted manually. If you run
 `ubi-old.exe --self-upgrade`, the new version is installed as `ubi.exe`, since Windows won't let a
 program replace its own file while it runs.
@@ -427,7 +489,9 @@ limit requests without a token more strictly, so setting `CODEBERG_TOKEN` or `FO
 help if you hit a limit.
 
 The GitHub limit can be as low as 60 requests per hour per IP when not providing a `GITHUB_TOKEN`,
-so you will almost certainly want to provide this if you are getting releases from GitHub.
+so you will almost certainly want to provide this if you are getting releases from GitHub. Each
+install from GitHub makes two API requests, one for the release and one to look up
+[signed attestations](#verifying-signed-attestations) for the file it downloads.
 
 When running in GitHub Actions you can use the `${{ secrets.GITHUB_TOKEN }}` syntax to set this env
 var, and in that case the rate limits are per repository.
