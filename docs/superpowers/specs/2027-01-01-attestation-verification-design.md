@@ -1,0 +1,293 @@
+# Attestation and Signature Verification
+
+Design for checking signed attestations and signatures on the release assets that `ubi` installs.
+
+## Goal
+
+Before `ubi` installs a file, it checks any signed proof that the forge or the release offers for
+that file. A check that fails stops the install.
+
+## Decisions
+
+These were made on 2027-01-01.
+
+- Verification is on by default. `ubi` checks whatever signed material a release offers. When there
+  is nothing signed to check, it carries on without an error.
+- Only cryptographic checks are in scope. Plain checksum files and the digest in the GitHub release
+  API are not checked on their own. They only repeat what the forge already told us, and a broken
+  download shows up as a corrupt file anyway.
+
+## What Each Forge Offers
+
+| Forge                    | Signed checks `ubi` can do                                           |
+| ------------------------ | -------------------------------------------------------------------- |
+| GitHub                   | Release attestations, build provenance attestations, cosign bundles  |
+| GitLab                   | Cosign bundles in the release                                        |
+| Forgejo and Codeberg     | Cosign bundles in the release                                        |
+| GitHub Enterprise Server | Cosign bundles in the release (it has no attestation API as of 3.23) |
+
+Facts that the design depends on, checked against the live APIs on 2027-01-01:
+
+- GitHub serves attestations at `GET /repos/{owner}/{repo}/attestations/sha256:{hex}`. For a public
+  repo this works without a token and costs one request from the API rate limit. With no match it
+  returns 200 and an empty list.
+- Each entry has `bundle_url` and `initiator`. The inline `bundle` field is `null` in some responses
+  and is removed in API version `2026-03-10`, so `ubi` always uses `bundle_url`. That URL is on
+  another host (Azure blob storage), is valid for about an hour, and returns a raw snappy block that
+  holds the bundle JSON.
+- Every bundle is a Sigstore bundle, version 0.3, with a DSSE envelope around an in-toto statement.
+- A release attestation exists for an immutable release. The release JSON has an `immutable` field.
+  GitHub signs it itself, with its own CA and an RFC 3161 timestamp, and with no transparency log
+  entry. Its predicate type is `https://in-toto.io/attestation/release/v0.2`, its certificate SAN is
+  `https://dotcom.releases.github.com`, and its `initiator` is `github`. The statement lists every
+  asset by name and SHA-256, and the predicate has `repository` and `tag`.
+- A build provenance attestation comes from a workflow that runs `actions/attest-build-provenance`.
+  Its predicate type is `https://slsa.dev/provenance/v1` and its `initiator` is `user`. For a public
+  repo it is signed by the public Sigstore instance and has a Rekor entry. For a private repo it is
+  signed by GitHub's own instance, with a signed timestamp and no Rekor entry.
+- GitLab has an attestation API, but it is an experiment, it is only in the Ultimate tier, it is
+  behind a feature flag that is off by default, and it only covers job artifacts. Release links are
+  not covered.
+- Forgejo has no attestations and no digest for release attachments.
+
+## Behavior
+
+### Default
+
+1. `ubi` picks an asset and downloads it as it does now. It computes the SHA-256 of the download as
+   it writes it.
+2. It collects every signed check that applies (see "The Checks" below).
+3. If any check fails, the install fails. The downloaded file is never unpacked.
+4. If at least one check passes, and none fails, the install carries on. `ubi` logs what it checked
+   at the info level.
+5. If there is nothing to check, the install carries on. `ubi` logs that at the debug level.
+
+A release that GitHub marks as immutable must have a release attestation. If the lookup finds none,
+that is a failure, not "nothing to check". Otherwise someone could swap an asset and get past the
+check by not having an attestation for the new file.
+
+If the attestation lookup itself fails, for example because of the rate limit, then:
+
+- For an immutable release, or with `--require-attestation`, the install fails.
+- Otherwise `ubi` logs a warning and carries on.
+
+### `--require-attestation`
+
+The install fails unless at least one signed check passes. A cosign bundle counts. This is for
+people who know that a project signs its releases and want a missing signature to be an error.
+
+### `--no-verify`
+
+`ubi` skips all checks and makes no extra requests. This is the way out when a check is broken, for
+example when the trust root can't be refreshed on a network with no access to the TUF servers.
+
+### `--self-upgrade`
+
+This always requires a release attestation. The releases of `ubi` have been immutable since v0.13.0.
+`--no-verify` conflicts with `--self-upgrade`.
+
+### Other modes
+
+- `--url`: no checks in the first version. `--require-attestation` conflicts with `--url`.
+- A custom `--api-base-url` with the GitHub forge type: no attestation lookup, since GitHub
+  Enterprise Server has no attestation API. Cosign bundles are still checked.
+- `--min-age-days`: no change. The checks use the tag of the release that was picked.
+
+## The Checks
+
+All Sigstore checks verify the certificate chain against a trust root, the signature on the DSSE
+envelope or the file, and the proof of when the signature was made. For the public Sigstore instance
+that is a Rekor entry and an SCT. For GitHub's own instance it is an RFC 3161 signed timestamp.
+`ubi` picks which of the two to use from the issuer of the leaf certificate, as `gh` does.
+
+### GitHub release attestation
+
+Runs when the forge is GitHub with the default API URL. `ubi` keeps entries where `initiator` is
+`github` and the predicate type is the release type. One must pass all of these:
+
+- It chains to GitHub's trust root and has a valid signed timestamp.
+- The certificate SAN is `https://dotcom.releases.github.com`.
+- The predicate's `repository` is the project, compared without regard to case.
+- The predicate's `tag` is the tag of the picked release.
+- The statement has a subject whose SHA-256 is the hash of the download.
+
+### GitHub build provenance
+
+Runs in the same case, from the same lookup response. `ubi` keeps entries where `initiator` is
+`user` and the predicate type is SLSA provenance v1. If there are none, this check does not apply.
+If there are some, one must pass all of these:
+
+- It chains to the trust root for its instance, with the proof that instance uses.
+- The certificate's OIDC issuer extension is `https://token.actions.githubusercontent.com`.
+- The certificate's source repository URI extension is `https://github.com/{owner}/{repo}`, compared
+  without regard to case.
+- The statement has a subject whose SHA-256 is the hash of the download.
+
+This differs from `gh attestation verify --repo` in one way. `gh` also wants the SAN, which names
+the workflow file that signed, to be in the same repo. Many projects sign from a reusable workflow
+in another repo, so that rule would fail their installs. `ubi` does not check the SAN by default. A
+later `--signer-workflow` flag can pin it.
+
+### Cosign bundle in the release
+
+Runs on every forge. `ubi` looks in the release's asset list for one of these, in this order:
+
+1. `{asset}.sigstore.json`, a bundle that signs the asset.
+2. A signed checksum file, which is how goreleaser does it. That is a file named `checksums.txt`,
+   `{anything}_checksums.txt`, or `SHA256SUMS`, with a `{that name}.sigstore.json` next to it. `ubi`
+   verifies the bundle against the checksum file, then requires the checksum file to list the asset
+   with the hash of the download. A checksum file with no bundle is ignored.
+
+A bundle only means something when `ubi` knows which signer to expect:
+
+| Case                                             | Expected signer                                                                        |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| GitHub, default API URL                          | Issuer `https://token.actions.githubusercontent.com`, source repository is the project |
+| gitlab.com                                       | Issuer `https://gitlab.com`, SAN starts with `https://gitlab.com/{project}//`          |
+| Anything else                                    | None. The user has to pass `--cosign-identity` and `--cosign-issuer`                   |
+| `--cosign-identity` and `--cosign-issuer` passed | Those, on any forge. The identity is a regex matched against the SAN                   |
+
+If a bundle exists and the signer does not match, the install fails. The error shows the signer that
+was found and says how to pass the identity flags. If a bundle exists and there is no expected
+signer, `ubi` logs a warning and the check does not apply. With `--require-attestation` that means
+the install fails.
+
+## Trust Roots
+
+`ubi` first uses the trust roots built into `sigstore-verify`, one for the public Sigstore instance
+and one for GitHub's. When a bundle fails to verify against the built-in root, `ubi` fetches the
+current `trusted_root.json` through TUF (`tuf-repo-cdn.sigstore.dev` or `tuf-repo.github.com`) with
+its own `reqwest` client, and tries once more. The TUF metadata is checked against the root keys
+built into the crate.
+
+For GitHub's instance, the TUF fetch will be the usual path and not a rare one. GitHub rotates its
+signing CA a few times a year, and the built-in root lags behind. The build spike showed this. The
+root in `sigstore-verify` 0.18.0, from 2026-12-03, has no entry for the CA that GitHub started to
+use on 2026-11-20, so it can't verify the attestation for the v0.14.0 release of `ubi`. The root
+from TUF can.
+
+The first version keeps nothing on disk, since `ubi` has no cache directory today. That means a few
+small requests to the TUF server on each install that needs the refresh. A cache is worth a second
+look in phase 2, now that we know the refresh is the common case for GitHub.
+
+The TUF client docs say to set timeouts on the HTTP client, so that a bad mirror can't hang the
+fetch. The `reqwest` client that `ubi` builds has none today.
+
+This has to ship in the same release that turns checks on by default. Without it, release
+attestations would fail to verify most of the time.
+
+## Library API
+
+- A new cargo feature on the `ubi` crate, `attestations`, on by default. It turns on
+  `sigstore-verify` with its `aws-lc-rs` and `tuf` features, plus `snap` and `sha2`. With the
+  feature off, nothing is checked, and `require_attestation` makes `build` return an error.
+- New `UbiBuilder` methods: `require_attestation()`, `skip_verification()`, `cosign_identity(&str)`,
+  and `cosign_issuer(&str)`.
+- `sigstore-verify` needs Rust 1.86. The crates have no `rust-version` today.
+- With `native-tls` and `attestations` together, the build still includes `aws-lc-rs`, because
+  `sigstore-verify` uses it for its crypto.
+
+## CLI
+
+| Flag                    | Env var                   |
+| ----------------------- | ------------------------- |
+| `--require-attestation` | `UBI_REQUIRE_ATTESTATION` |
+| `--no-verify`           | `UBI_NO_VERIFY`           |
+| `--cosign-identity`     | `UBI_COSIGN_IDENTITY`     |
+| `--cosign-issuer`       | `UBI_COSIGN_ISSUER`       |
+
+- `--require-attestation` and `--no-verify` conflict with each other.
+- `--cosign-identity` and `--cosign-issuer` must be passed together.
+- All four conflict with `--self-upgrade` and `--completion`.
+
+## Why `sigstore-verify`
+
+`sigstore-verify` 0.18 is from the `sigstore/sigstore-rust` project. mise and cargo-binstall both
+use it now.
+
+- It verifies v0.3 DSSE bundles with either a Rekor entry or an RFC 3161 timestamp. This was tested
+  against fixtures of both kinds, with no network.
+- Its `verify` call is sync and takes bytes, so `ubi` does all the HTTP with its own client and its
+  own token rules.
+- It adds 37 packages to `Cargo.lock`, all pure Rust. There is no second `reqwest`, no `ring`, and
+  no OpenSSL.
+- `sigstore` (sigstore-rs) can't verify signed timestamps, needs exactly one log entry, and adds
+  about 60 crates.
+- `sigstore-verification` is archived and adds about 220 crates, with a second `reqwest`.
+- Writing our own verifier is not realistic. The verify stack in `sigstore-rust` is about 20,000
+  lines.
+
+The crate is before 1.0 and its API breaks often, so the version is pinned to one minor release.
+
+## Code Changes
+
+- `ubi/src/forge.rs`: `Release` also reads `tag_name` and `immutable`. `fetch_assets` and
+  `fetch_assets_with_min_age` return the tag, the immutable flag, and the whole asset list, not just
+  the list.
+- `ubi/src/ubi.rs`: `asset()` keeps the release info next to the picked asset. `download_asset`
+  hashes the file as it writes it and puts the hash in `Download`. `install_binary` calls the
+  verifier between the download and the install.
+- `ubi/src/verify.rs` (new): decides which checks apply, runs them, and turns the results into one
+  outcome using the rules in "Behavior".
+- `ubi/src/verify/github.rs` (new): the attestation lookup, the `bundle_url` fetch with snappy
+  decoding, and the two GitHub policies. The lookup goes to the API with the token. The `bundle_url`
+  fetch goes through `maybe_add_token_header_for_download`, so the token is not sent to the blob
+  host.
+- `ubi/src/verify/cosign.rs` (new): finds bundle assets, parses checksum files, and holds the
+  expected signer rules.
+- `ubi/src/verify/trust_root.rs` (new): the built-in roots and the TUF refresh.
+- `ubi/src/picker.rs`: a test that a `.sigstore.json` file is never picked as the asset to install.
+- `ubi/src/builder.rs`, `ubi-cli/src/main.rs`: the new options and their conflicts.
+- `ubi/Cargo.toml`, `Cargo.toml`: the feature and the new dependencies.
+- `.github/workflows/ci.yml`: the `library-features` job also builds with `attestations` as the only
+  feature. Its build with `rustls-tls` as the only feature covers `attestations` being off.
+- `README.md`, `ubi/src/lib.rs`, `Changes.md`: docs.
+
+## Phases
+
+1. **Spike.** Add `sigstore-verify` behind the feature with a small real check, and build it for
+   every target in the CI matrix. If a target fails, the choices are to turn the feature off for
+   that target or to look again at the crate.
+2. **GitHub attestations.** The release info plumbing, the download hash, the lookup, both GitHub
+   checks, the trust root refresh, `--require-attestation`, `--no-verify`, and the `--self-upgrade`
+   rule. This is the first version that can ship.
+3. **Cosign bundles.** The bundle lookup on every forge, signed checksum files, the expected signer
+   rules, `--cosign-identity`, and `--cosign-issuer`.
+4. **Our own releases and the docs.** Add build provenance to the release workflow, so that `ubi`
+   releases have both kinds of attestation. Write the README section and the `Changes.md` entries.
+
+## Testing
+
+- Unit tests use real bundles saved as fixtures, served through `mockito`: a release attestation, a
+  public build provenance attestation, and a cosign bundle. A bundle is checked as of the time it
+  was signed, so a fixture stays valid for as long as the trust root keeps the old CA.
+- Every check gets failing cases: the wrong hash, the wrong repo, the wrong tag, a changed payload,
+  the wrong predicate type, a bundle from another repo, and the wrong signer.
+- Tests for the rules: an immutable release with no attestation fails, a lookup error warns or fails
+  as described, `--require-attestation` with nothing to check fails, and `--no-verify` makes no
+  requests.
+- Tests that the token goes to the attestation API and not to the `bundle_url` host.
+- Integration tests in `ubi-cli/tests/ubi.rs` against real projects: one with an immutable release,
+  one with build provenance, and one with a goreleaser signed checksum file.
+
+## Risks
+
+- `sigstore-verify` may not build on every target `ubi` ships for. Phase 1 exists to find out.
+- The TUF feature needs `tokio` with its `fs` feature. `ubi` only gets `tokio` through `reqwest`
+  today.
+- Each GitHub install makes one more API request. Without a token that halves the number of installs
+  per hour, from 60 to 30.
+- On by default means a bug in a check can block installs. `--no-verify` is the way out, and the
+  error messages should name it.
+- A build provenance attestation from a private repo has not been tested, only read about.
+
+## Left Out
+
+- GitLab attestations. They can be added when the feature leaves the experiment stage and covers
+  release assets.
+- GHE.com tenants, which use a different issuer and trust root.
+- Checks in `--url` mode.
+- `--signer-workflow` and similar flags to pin the workflow that signed.
+- minisign, GPG, `*.into.jsonl` files from `slsa-github-generator`, and the old cosign layout of
+  `.sig` plus `.pem` files.
+- A cache for TUF metadata.
