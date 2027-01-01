@@ -112,8 +112,13 @@ impl<'a> Ubi<'a> {
         self.install_binary_with_progress(|_, _| {}).await
     }
 
-    /// Install as in [Self::install_binary], reporting bytes written and
+    /// Install as in [`Self::install_binary`], reporting bytes written and
     /// the response length when known. The first call has zero bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::install_binary`] if the asset cannot be found,
+    /// downloaded, unpacked, or installed.
     pub async fn install_binary_with_progress(
         &mut self,
         progress: impl FnMut(u64, Option<u64>) + Send,
@@ -699,7 +704,7 @@ mod tests {
         let mut samples = Vec::new();
         let download = ubi
             .download_with_progress(&ubi.reqwest_client, asset, |n, total| {
-                samples.push((n, total))
+                samples.push((n, total));
             })
             .await?;
         assert_eq!(samples.first(), Some(&(0, Some(5))));

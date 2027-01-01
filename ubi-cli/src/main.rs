@@ -47,21 +47,23 @@ async fn main() {
                     .start()
             });
             let result = u
-                .install_binary_with_progress(|_done, _total| {
+                .install_binary_with_progress(|done, total| {
+                    #[cfg(not(unix))]
+                    let _ = (done, total);
                     #[cfg(unix)]
                     if let Some(job) = &job {
-                        if _done == 0 {
+                        if done == 0 {
                             job.activity_message("downloading");
-                            if let Some(total) = _total
+                            if let Some(total) = total
                                 .and_then(|n| usize::try_from(n).ok())
                                 .filter(|n| *n > 0)
                             {
                                 job.progress_total(total);
                                 job.progress_current(0);
                             }
-                        } else if let Ok(done) = usize::try_from(_done) {
-                            job.progress_current(done);
-                            if Some(_done) == _total {
+                        } else if let Ok(position) = usize::try_from(done) {
+                            job.progress_current(position);
+                            if Some(done) == total {
                                 job.activity_message("installing");
                             }
                         }
