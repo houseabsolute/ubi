@@ -19,6 +19,9 @@ strum.workspace = true
 tokio.workspace = true
 ubi = { version = "0.14.0", path = "../ubi", features = ["default", "logging"] }
 
+[target.'cfg(unix)'.dependencies]
+clx = "4"
+
 [dev-dependencies]
 rstest.workspace = true
 serial_test.workspace = true

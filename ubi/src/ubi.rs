@@ -109,12 +109,23 @@ impl<'a> Ubi<'a> {
     /// * Unable to write the executable to the specified directory.
     /// * Unable to set executable permissions on the installed binary.
     pub async fn install_binary(&mut self) -> Result<()> {
+        self.install_binary_with_progress(|_, _| {}).await
+    }
+
+    /// Install as in [Self::install_binary], reporting bytes written and
+    /// the response length when known. The first call has zero bytes.
+    pub async fn install_binary_with_progress(
+        &mut self,
+        progress: impl FnMut(u64, Option<u64>) + Send,
+    ) -> Result<()> {
         // Do this before downloading so that an install path we already know we can't write to
         // fails right away, rather than after waiting for a download.
         self.installer.check_install_path()?;
 
         let asset = self.asset().await?;
-        let download = self.download_asset(&self.reqwest_client, asset).await?;
+        let download = self
+            .download_with_progress(&self.reqwest_client, asset, progress)
+            .await?;
         self.installer.install(&download)
     }
 
@@ -142,7 +153,17 @@ impl<'a> Ubi<'a> {
         Ok(asset)
     }
 
+    #[cfg(test)]
     async fn download_asset(&self, client: &Client, asset: Asset) -> Result<Download> {
+        self.download_with_progress(client, asset, |_, _| {}).await
+    }
+
+    async fn download_with_progress(
+        &self,
+        client: &Client,
+        asset: Asset,
+        mut progress: impl FnMut(u64, Option<u64>) + Send,
+    ) -> Result<Download> {
         // Some forges, like GitLab, let the asset name be any text, so it can contain `/` or be an
         // absolute path. We only use the last part so the download always goes in the temp dir.
         let Some(file_name) = Path::new(&asset.name).file_name() else {
@@ -225,6 +246,9 @@ impl<'a> Ubi<'a> {
                     archive_path.display()
                 )
             })?;
+            let total = resp.content_length();
+            let mut written = 0;
+            progress(written, total);
             while let Some(c) = resp.chunk().await.with_context(|| {
                 format!(
                     "failed to read chunk while downloading asset from {}",
@@ -234,6 +258,8 @@ impl<'a> Ubi<'a> {
                 downloaded_file.write_all(c.as_ref()).with_context(|| {
                     format!("failed to write chunk to {}", archive_path.display())
                 })?;
+                written += c.len() as u64;
+                progress(written, total);
             }
         }
 
@@ -670,7 +696,14 @@ mod tests {
             .token(TOKEN)
             .build()?;
         let asset = ubi.asset().await?;
-        let download = ubi.download_asset(&ubi.reqwest_client, asset).await?;
+        let mut samples = Vec::new();
+        let download = ubi
+            .download_with_progress(&ubi.reqwest_client, asset, |n, total| {
+                samples.push((n, total))
+            })
+            .await?;
+        assert_eq!(samples.first(), Some(&(0, Some(5))));
+        assert_eq!(samples.last(), Some(&(5, Some(5))));
 
         mock.assert_async().await;
         assert_eq!(

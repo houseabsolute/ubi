@@ -39,7 +39,47 @@ async fn main() {
     }
 
     let status = match make_ubi(&matches, env::current_exe) {
-        Ok((mut u, old_exe)) => finish(u.install_binary().await, old_exe),
+        Ok((mut u, old_exe)) => {
+            #[cfg(unix)]
+            let job = (!matches.get_flag("quiet") && clx::progress::pipe::attach()).then(|| {
+                clx::progress::ProgressJobBuilder::new()
+                    .activity_with_unit("ubi install", "bytes")
+                    .start()
+            });
+            let result = u
+                .install_binary_with_progress(|_done, _total| {
+                    #[cfg(unix)]
+                    if let Some(job) = &job {
+                        if _done == 0 {
+                            job.activity_message("downloading");
+                            if let Some(total) = _total
+                                .and_then(|n| usize::try_from(n).ok())
+                                .filter(|n| *n > 0)
+                            {
+                                job.progress_total(total);
+                                job.progress_current(0);
+                            }
+                        } else if let Ok(done) = usize::try_from(_done) {
+                            job.progress_current(done);
+                            if Some(_done) == _total {
+                                job.activity_message("installing");
+                            }
+                        }
+                    }
+                })
+                .await;
+            let status = finish(result, old_exe);
+            #[cfg(unix)]
+            if let Some(job) = job {
+                use clx::progress::ProgressStatus;
+                job.set_status(if status == 0 {
+                    ProgressStatus::Done
+                } else {
+                    ProgressStatus::Failed
+                });
+            }
+            status
+        }
         Err(e) => {
             error!("{e:?}");
             127
