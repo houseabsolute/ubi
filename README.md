@@ -237,6 +237,11 @@ GitHub has two kinds of attestation:
   [`actions/attest-build-provenance`](https://github.com/actions/attest-build-provenance) action.
   `ubi` checks that the attestation was signed for a workflow run in the project's own repo. This
   shows that the file was built by the project's CI, and not built somewhere else and then uploaded.
+  When that workflow ran for a tag, the tag has to be the tag of the release you are installing
+  from, or the tag you passed with `--tag`. An attestation for another tag does not count as a
+  check, and `ubi` prints a warning unless the release attestation verified. This is what the file
+  of an older release looks like when someone puts it into a newer one. An attestation from a run
+  for a branch names no tag, so it counts for any release.
 
 Most projects have neither of these, so by default it is not an error when there is nothing to
 check. There are two cases where it is:

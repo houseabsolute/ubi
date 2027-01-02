@@ -139,6 +139,16 @@ If there are some, one must pass all of these:
   without regard to case.
 - The statement has a subject whose SHA-256 is the hash of the download.
 
+An attestation that passes all of these can still be for another release. GitHub finds attestations
+by the hash of the file, so a file from an older release keeps its attestation when someone puts it
+into a newer one. So when the certificate's source repository ref extension is `refs/tags/{tag}`,
+the tag has to be the one the user asked for, or the tag of the release when they asked for none. An
+attestation for another tag is neither a pass nor a failure. It gets a warning when no other build
+provenance attestation passes, unless the release attestation passed, since that one names the tag.
+It is not a failure because a project can fill a release from a run for another tag, and because
+failing would add nothing. Someone who can put an old file into a release can also pick a file with
+no attestation. An attestation from a run for a branch names no tag, so there is nothing to compare.
+
 This differs from `gh attestation verify --repo` in one way. `gh` also wants the SAN, which names
 the workflow file that signed, to be in the same repo. Many projects sign from a reusable workflow
 in another repo, so that rule would fail their installs. `ubi` does not check the SAN by default. A
@@ -372,9 +382,9 @@ The crate is before 1.0 and its API breaks often, so the version is pinned to on
   check passes.
 - Without `--tag`, the tag to compare with comes from the forge, which is not signed. Someone who
   can change releases can make an older release the latest one, and its signatures match its tag.
-- A build provenance attestation from GitHub is not tied to a release either. `ubi` does not compare
-  the ref in its certificate with the tag. Only the release attestation of an immutable release
-  names the tag.
+- A build provenance attestation from a CI run for a branch is not tied to a release either, since
+  it names no tag. The GitHub CLI signs this way. Only the release attestation of an immutable
+  release always names the tag.
 - Without the cosign flags, deleting a bundle from a release turns the check off.
 - A bundle from a private Sigstore instance does not verify against the public root, so it blocks
   the install until the user passes `--no-verify`.

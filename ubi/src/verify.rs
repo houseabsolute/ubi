@@ -201,6 +201,14 @@ fn still_need_a_pass(mode: VerifyMode, passed: &[&str]) -> bool {
     mode == VerifyMode::Require && passed.is_empty()
 }
 
+// The tag in a git ref that a CI job ran for, like `refs/tags/v1.2.3`. A job that ran for a branch
+// or a pull request has no tag.
+fn tag_from_ref(source_ref: &str) -> Option<&str> {
+    source_ref
+        .strip_prefix("refs/tags/")
+        .filter(|tag| !tag.is_empty())
+}
+
 fn join_list(items: &[&str]) -> String {
     match items {
         [] => String::new(),
@@ -314,6 +322,14 @@ mod tests {
     const GH_ASSET: &str = "gh_2.108.0_linux_amd64.tar.gz";
     const GH_ASSET_SHA256: &str =
         "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e";
+
+    // This is the build provenance attestation for the v2.20.7 release of goreleaser. Unlike the
+    // one for the GitHub CLI, it was signed in a CI run for the tag, not for a branch.
+    const GORELEASER_PROVENANCE_BUNDLE: &str =
+        include_str!("../test-data/attestations/goreleaser-v2.20.7-provenance.sigstore.json");
+    const GORELEASER_ASSET: &str = "goreleaser_Linux_x86_64.tar.gz";
+    const GORELEASER_ASSET_SHA256: &str =
+        "64e922d54505a8ac65e01b8d494833092c28310c49f4601a41a9d5bc7cda8553";
 
     // GitHub's trust root as its TUF repo served it on 2027-01-01. A bundle is checked as of the
     // time it was signed, so the bundles above verify against this copy for good. We can't use the
@@ -867,6 +883,146 @@ mod tests {
         assert_contains(
             &err,
             "is for a build of `https://github.com/cli/cli`, not `https://github.com/someone/cli`",
+        );
+        Ok(())
+    }
+
+    // GitHub finds attestations by the digest of a file, so a file from an older release still has
+    // its attestation when someone puts it into a newer release. An attestation from a CI run for
+    // a tag must only count for the release with that tag.
+    #[rstest]
+    #[case::same_tag(Some("v2.20.7"), None, true)]
+    #[case::another_tag(Some("v2.20.8"), None, false)]
+    // The tag that the forge gives for a release is not signed, so the tag that the caller asked
+    // for wins.
+    #[case::asked_for_the_same_tag(Some("v2.20.8"), Some("v2.20.7"), true)]
+    #[case::asked_for_another_tag(Some("v2.20.7"), Some("v2.20.8"), false)]
+    // With no tag to compare with, the repo is all we can check.
+    #[case::no_tag_known(None, None, true)]
+    #[test_log::test(tokio::test)]
+    async fn provenance_attestation_from_a_ci_run_for_a_tag(
+        #[case] release_tag: Option<&str>,
+        #[case] requested_tag: Option<&str>,
+        #[case] expect_pass: bool,
+    ) -> Result<()> {
+        let mut server = Server::new_async().await;
+        mock_attestations(
+            &mut server,
+            "goreleaser/goreleaser",
+            GORELEASER_ASSET_SHA256,
+            &json!([inline_entry("user", GORELEASER_PROVENANCE_BUNDLE)?]),
+        )
+        .await;
+
+        let release = ReleaseInfo {
+            tag: release_tag.map(String::from),
+            immutable: false,
+            assets: vec![],
+        };
+        let passed = check_with_forge(
+            VerifyMode::WhenPresent,
+            &forge(&server, "goreleaser/goreleaser", requested_tag)?,
+            &release,
+            GORELEASER_ASSET,
+            GORELEASER_ASSET_SHA256,
+        )
+        .await?;
+        if expect_pass {
+            assert_eq!(passed, [github::PROVENANCE_ATTESTATION]);
+        } else {
+            assert_eq!(passed, [] as [&str; 0]);
+        }
+        Ok(())
+    }
+
+    // The repo is checked before the tag. An attestation from a build of another repo is a
+    // failure, whichever tag it was for, and must not turn into a warning.
+    #[test_log::test(tokio::test)]
+    async fn provenance_attestation_for_another_repo_and_another_tag_fails() -> Result<()> {
+        let mut server = Server::new_async().await;
+        mock_attestations(
+            &mut server,
+            "someone/goreleaser",
+            GORELEASER_ASSET_SHA256,
+            &json!([inline_entry("user", GORELEASER_PROVENANCE_BUNDLE)?]),
+        )
+        .await;
+
+        let err = check(
+            VerifyMode::WhenPresent,
+            &server,
+            "someone/goreleaser",
+            &release("v2.20.8", false),
+            GORELEASER_ASSET,
+            GORELEASER_ASSET_SHA256,
+        )
+        .await
+        .unwrap_err();
+        assert_contains(
+            &err,
+            "is for a build of `https://github.com/goreleaser/goreleaser`, not \
+             `https://github.com/someone/goreleaser`",
+        );
+        Ok(())
+    }
+
+    // The GitHub CLI makes its attestations in a CI run for a branch. One of those names no tag,
+    // so it counts for any release.
+    #[test_log::test(tokio::test)]
+    async fn provenance_attestation_from_a_ci_run_for_a_branch_passes_for_any_tag() -> Result<()> {
+        let mut server = Server::new_async().await;
+        mock_attestations(
+            &mut server,
+            "cli/cli",
+            GH_ASSET_SHA256,
+            &json!([inline_entry("user", GH_PROVENANCE_BUNDLE)?]),
+        )
+        .await;
+
+        let passed = check(
+            VerifyMode::WhenPresent,
+            &server,
+            "cli/cli",
+            &release("v2.109.0", false),
+            GH_ASSET,
+            GH_ASSET_SHA256,
+        )
+        .await?;
+        assert_eq!(passed, [github::PROVENANCE_ATTESTATION]);
+        Ok(())
+    }
+
+    // An attestation for another tag is not a failure, but it must not hide one.
+    #[test_log::test(tokio::test)]
+    async fn bad_attestation_beside_one_for_another_tag_fails() -> Result<()> {
+        let mut bad: serde_json::Value = serde_json::from_str(GORELEASER_PROVENANCE_BUNDLE)?;
+        bad["dsseEnvelope"]["signatures"][0]["sig"] = "AAAA".into();
+
+        let mut server = Server::new_async().await;
+        mock_attestations(
+            &mut server,
+            "goreleaser/goreleaser",
+            GORELEASER_ASSET_SHA256,
+            &json!([
+                inline_entry("user", GORELEASER_PROVENANCE_BUNDLE)?,
+                { "initiator": "user", "bundle": bad, "bundle_url": null },
+            ]),
+        )
+        .await;
+
+        let err = check(
+            VerifyMode::WhenPresent,
+            &server,
+            "goreleaser/goreleaser",
+            &release("v2.20.8", false),
+            GORELEASER_ASSET,
+            GORELEASER_ASSET_SHA256,
+        )
+        .await
+        .unwrap_err();
+        assert_contains(
+            &err,
+            "the build provenance attestation for `goreleaser_Linux_x86_64.tar.gz` did not verify",
         );
         Ok(())
     }

@@ -1,5 +1,6 @@
 use super::{
     http::{read_body_up_to, MAX_FILE_BYTES, TIMEOUT},
+    tag_from_ref,
     trust_root::TrustRoots,
     CheckError,
 };
@@ -54,14 +55,14 @@ pub(crate) async fn check(
     let tag = forge.requested_tag().or(release.tag.as_deref());
 
     let mut release_check = KindCheck::default();
-    let mut provenance_check = KindCheck::default();
+    let mut provenance_check = ProvenanceCheck::default();
     let mut unreadable = None;
     for entry in entries {
         // The initiator is not signed, so we only use it to skip a download we don't need. What
         // kind of attestation a bundle holds comes from the signed statement inside it.
         let already_passed = match entry.initiator.as_deref() {
             Some("github") => release_check.passed,
-            Some("user") => provenance_check.passed,
+            Some("user") => provenance_check.passed(),
             _ => false,
         };
         if already_passed {
@@ -108,9 +109,14 @@ pub(crate) async fn check(
                 release_check.record(res);
             }
             PROVENANCE_PREDICATE_TYPE => {
-                let res =
-                    verify_provenance_attestation(roots, &digest, &bundle, forge.project_name())
-                        .await;
+                let res = verify_provenance_attestation(
+                    roots,
+                    &digest,
+                    &bundle,
+                    forge.project_name(),
+                    tag,
+                )
+                .await;
                 provenance_check.record(res);
             }
             other => debug!("skipping an attestation with the predicate type `{other}`"),
@@ -135,7 +141,8 @@ pub(crate) async fn check(
     if release_check.finish(RELEASE_ATTESTATION, asset_name)? {
         passed.push(RELEASE_ATTESTATION);
     }
-    if provenance_check.finish(PROVENANCE_ATTESTATION, asset_name)? {
+    let release_passed = !passed.is_empty();
+    if provenance_check.finish(asset_name, tag, release_passed)? {
         passed.push(PROVENANCE_ATTESTATION);
     }
     if let Some(e) = unreadable {
@@ -372,7 +379,8 @@ async fn verify_provenance_attestation(
     digest: &Sha256Hash,
     bundle: &Bundle,
     project_name: &str,
-) -> Result<()> {
+    tag: Option<&str>,
+) -> Result<Provenance> {
     // A public repo is signed by the public Sigstore instance, which records the signature in a
     // transparency log. A private repo is signed by GitHub's own instance, which has no log. Each
     // bundle is fully checked against the root of the instance we pick here, so a bundle that lies
@@ -387,19 +395,98 @@ async fn verify_provenance_attestation(
     };
     let result = roots.verify(instance, digest, bundle, &policy).await?;
 
-    let source_repo = result
-        .certificate()
-        .and_then(|c| c.ci_claims.source_repository_uri.as_deref());
+    let ci_claims = result.certificate().map(|c| &c.ci_claims);
+    let source_repo = ci_claims.and_then(|c| c.source_repository_uri.as_deref());
     let expect = format!("https://github.com/{project_name}");
     match source_repo {
-        Some(repo) if repo.eq_ignore_ascii_case(&expect) => Ok(()),
-        Some(repo) => Err(anyhow!(
-            "the build provenance attestation is for a build of `{repo}`, not `{expect}` - if the \
-             repo was renamed, use its new name",
-        )),
-        None => Err(anyhow!(
-            "the build provenance attestation does not say which repo it was built from",
-        )),
+        Some(repo) if repo.eq_ignore_ascii_case(&expect) => {}
+        Some(repo) => {
+            return Err(anyhow!(
+                "the build provenance attestation is for a build of `{repo}`, not `{expect}` - if \
+                 the repo was renamed, use its new name",
+            ));
+        }
+        None => {
+            return Err(anyhow!(
+                "the build provenance attestation does not say which repo it was built from",
+            ));
+        }
+    }
+
+    // GitHub finds attestations by the digest of the file, so a file from an older release still
+    // has its attestation when someone puts it into a newer release. A run for a branch names no
+    // tag, so then there is nothing to compare.
+    let signed_for = ci_claims
+        .and_then(|c| c.source_repository_ref.as_deref())
+        .and_then(tag_from_ref);
+    match (signed_for, tag) {
+        (Some(signed_for), Some(tag)) if signed_for != tag => {
+            Ok(Provenance::ForAnotherTag(signed_for.to_string()))
+        }
+        _ => Ok(Provenance::Counts),
+    }
+}
+
+// What a build provenance attestation that verifies, and that is for the right repo, tells us.
+enum Provenance {
+    Counts,
+    // It was made in a CI run for another tag than the one of this release. That does not count as
+    // a check. It is not a failure either, since a project can fill a release from a run for
+    // another tag, and since someone who could put an old file into a release could also pick a
+    // file that has no attestation at all.
+    ForAnotherTag(String),
+}
+
+// Tracks the build provenance attestations. On top of what `KindCheck` does, this remembers one
+// that was for another tag, so that we can say why a file that has an attestation got no check.
+#[derive(Default)]
+struct ProvenanceCheck {
+    kind: KindCheck,
+    for_another_tag: Option<String>,
+}
+
+impl ProvenanceCheck {
+    fn record(&mut self, res: Result<Provenance>) {
+        match res {
+            Ok(Provenance::Counts) => self.kind.record(Ok(())),
+            // This is neither a pass nor a failure, so it is not recorded as either one.
+            Ok(Provenance::ForAnotherTag(signed_for)) => {
+                debug!("an attestation was made in a CI run for the tag `{signed_for}`");
+                self.for_another_tag = Some(signed_for);
+            }
+            Err(e) => self.kind.record(Err(e)),
+        }
+    }
+
+    fn passed(&self) -> bool {
+        self.kind.passed
+    }
+
+    fn finish(
+        self,
+        asset_name: &str,
+        tag: Option<&str>,
+        release_passed: bool,
+    ) -> Result<bool, CheckError> {
+        if self.kind.finish(PROVENANCE_ATTESTATION, asset_name)? {
+            return Ok(true);
+        }
+        if let (Some(signed_for), Some(tag)) = (self.for_another_tag, tag) {
+            let msg = format!(
+                "The build provenance attestation for `{asset_name}` was made in a CI run for the \
+                 tag `{signed_for}`, but this release has the tag `{tag}`, so it does not count \
+                 as a check",
+            );
+            // A release attestation that passed names this tag, so we know that the file belongs
+            // to this release. Then this only tells us how the project fills its releases, and a
+            // warning on every install would be noise.
+            if release_passed {
+                debug!("{msg}");
+            } else {
+                warn!("{msg}");
+            }
+        }
+        Ok(false)
     }
 }
 

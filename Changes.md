@@ -8,7 +8,8 @@
   that GitHub signs for every immutable release, which shows that the file is the one that was in
   the release when it was published. The second is a build provenance attestation from the
   `actions/attest` or `actions/attest-build-provenance` action, which shows that the file was built
-  by a GitHub Actions workflow in the project's own repo. Most projects have neither, so by default
+  by a GitHub Actions workflow in the project's own repo. When that workflow ran for a tag, the
+  attestation only counts for the release with that tag. Most projects have neither, so by default
   it is not an error when there is nothing to check. But when GitHub says that a release is
   immutable and there is no release attestation for the file, that is an error. This means that the
   default only protects an install from an immutable release. For any other release, a swapped file

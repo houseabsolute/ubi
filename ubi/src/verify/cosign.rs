@@ -1,6 +1,7 @@
 use super::{
     github::ACTIONS_OIDC_ISSUER,
     http::{read_body_up_to, MAX_FILE_BYTES, TIMEOUT},
+    tag_from_ref,
     trust_root::TrustRoots,
     CheckError, FileDigest,
 };
@@ -663,10 +664,7 @@ impl Signer {
 
     // The tag that the CI job ran for, if it ran for a tag.
     fn tag(&self) -> Option<&str> {
-        self.source_ref
-            .as_deref()
-            .and_then(|r| r.strip_prefix("refs/tags/"))
-            .filter(|tag| !tag.is_empty())
+        self.source_ref.as_deref().and_then(tag_from_ref)
     }
 }
 
