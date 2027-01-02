@@ -360,8 +360,9 @@ struct ReleasePredicate {
     tag: String,
 }
 
-// A GitHub Actions workflow makes one of these with `actions/attest-build-provenance`. It shows
-// that the file was built by a workflow run for the repo.
+// A GitHub Actions workflow makes one of these with `actions/attest`, or with the older
+// `actions/attest-build-provenance`. It shows that the file was built by a workflow run for the
+// repo.
 //
 // We check which repo the run was for, but not which workflow file signed. `gh attestation verify`
 // also wants the workflow file to be in the same repo by default. Many projects sign from a

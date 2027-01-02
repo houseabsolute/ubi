@@ -32,6 +32,24 @@ See the [`ubi` docs on docs.rs](https://docs.rs/ubi/latest/ubi/) for more detail
 You can install the CLI tool by hand by downloading the latest
 [release from the releases page](https://github.com/houseabsolute/ubi/releases).
 
+The releases of `ubi` are signed in two ways, and you can check a file that you downloaded with the
+[GitHub CLI](https://cli.github.com/):
+
+- Every release since v0.13.0 is an
+  [immutable release](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases),
+  so GitHub has signed an attestation that lists the files in it. This shows that the file is the
+  one that was in the release when it was published.
+- Every release after v0.14.0 also has a build provenance attestation for each archive. This shows
+  that the archive was built by the release workflow in this repo.
+
+```
+# Checks the release attestation. Use the tag of the release you downloaded from.
+gh release verify-asset v0.14.0 ubi-Linux-musl-x86_64.tar.gz --repo houseabsolute/ubi
+# Checks the build provenance attestation. This fails for a file from v0.14.0 or older, since
+# those have none.
+gh attestation verify ubi-Linux-musl-x86_64.tar.gz --repo houseabsolute/ubi
+```
+
 There are also bootstrap installer scripts that provide a half-assed implementation of `ubi`:
 
 ### Linux, macOS, FreeBSD, and NetBSD
@@ -215,6 +233,7 @@ GitHub has two kinds of attestation:
   that GitHub signed it, and that it is for the project and tag you are installing from. This shows
   that the file you downloaded is the one that was in the release when it was published.
 - **Build provenance attestations.** A project makes these in a GitHub Actions workflow, with the
+  [`actions/attest`](https://github.com/actions/attest) action, or with the older
   [`actions/attest-build-provenance`](https://github.com/actions/attest-build-provenance) action.
   `ubi` checks that the attestation was signed for a workflow run in the project's own repo. This
   shows that the file was built by the project's CI, and not built somewhere else and then uploaded.
@@ -554,8 +573,10 @@ permissions to the directory containing `ubi` for this to work.
 
 A self-upgrade requires the new release to have a signed attestation that verifies, as if you had
 passed `--require-attestation`. Every release of `ubi` since v0.13.0 is an immutable release, so
-GitHub has signed an attestation for it. If the check can't work on your network, you can run
-`ubi --self-upgrade --no-verify` to upgrade without it. Setting `UBI_NO_VERIFY` does the same.
+GitHub has signed an attestation for it. Every release after v0.14.0 also has a build provenance
+attestation from the release workflow, and `ubi` checks that too. If the check can't work on your
+network, you can run `ubi --self-upgrade --no-verify` to upgrade without it. Setting `UBI_NO_VERIFY`
+does the same.
 
 On Windows, this leaves behind a file named `ubi-old.exe` that must be deleted manually. If you run
 `ubi-old.exe --self-upgrade`, the new version is installed as `ubi.exe`, since Windows won't let a

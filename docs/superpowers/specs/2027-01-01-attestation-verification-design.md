@@ -42,10 +42,11 @@ Facts that the design depends on, checked against the live APIs on 2027-01-01:
   entry. Its predicate type is `https://in-toto.io/attestation/release/v0.2`, its certificate SAN is
   `https://dotcom.releases.github.com`, and its `initiator` is `github`. The statement lists every
   asset by name and SHA-256, and the predicate has `repository` and `tag`.
-- A build provenance attestation comes from a workflow that runs `actions/attest-build-provenance`.
-  Its predicate type is `https://slsa.dev/provenance/v1` and its `initiator` is `user`. For a public
-  repo it is signed by the public Sigstore instance and has a Rekor entry. For a private repo it is
-  signed by GitHub's own instance, with a signed timestamp and no Rekor entry.
+- A build provenance attestation comes from a workflow that runs `actions/attest`, or the older
+  `actions/attest-build-provenance`. Its predicate type is `https://slsa.dev/provenance/v1` and its
+  `initiator` is `user`. For a public repo it is signed by the public Sigstore instance and has a
+  Rekor entry. For a private repo it is signed by GitHub's own instance, with a signed timestamp and
+  no Rekor entry.
 - GitLab has an attestation API, but it is an experiment, it is only in the Ultimate tier, it is
   behind a feature flag that is off by default, and it only covers job artifacts. Release links are
   not covered.
@@ -299,6 +300,9 @@ The crate is before 1.0 and its API breaks often, so the version is pinned to on
 - `ubi/Cargo.toml`, `Cargo.toml`: the feature and the new dependencies.
 - `.github/workflows/ci.yml`: the `library-features` job also builds with `attestations` as the only
   feature. Its build with `rustls-tls` as the only feature covers `attestations` being off.
+- `.github/workflows/ci.yml`: a new `attest-release` job makes a build provenance attestation for
+  the release archives with `actions/attest`. It is apart from the other jobs so that no other job
+  can store an attestation, and the release job waits for it.
 - `README.md`, `ubi/src/lib.rs`, `Changes.md`: docs.
 
 ## Phases

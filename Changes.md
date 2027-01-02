@@ -7,13 +7,13 @@
   projects on github.com. It checks two kinds of attestation. The first is the release attestation
   that GitHub signs for every immutable release, which shows that the file is the one that was in
   the release when it was published. The second is a build provenance attestation from the
-  `actions/attest-build-provenance` action, which shows that the file was built by a GitHub Actions
-  workflow in the project's own repo. Most projects have neither, so by default it is not an error
-  when there is nothing to check. But when GitHub says that a release is immutable and there is no
-  release attestation for the file, that is an error. This means that the default only protects an
-  install from an immutable release. For any other release, a swapped file has no attestation, which
-  is not an error unless you pass `--require-attestation`. Each install from GitHub now makes one
-  more API request, to look up the attestations.
+  `actions/attest` or `actions/attest-build-provenance` action, which shows that the file was built
+  by a GitHub Actions workflow in the project's own repo. Most projects have neither, so by default
+  it is not an error when there is nothing to check. But when GitHub says that a release is
+  immutable and there is no release attestation for the file, that is an error. This means that the
+  default only protects an install from an immutable release. For any other release, a swapped file
+  has no attestation, which is not an error unless you pass `--require-attestation`. Each install
+  from GitHub now makes one more API request, to look up the attestations.
 - `ubi` now also checks signatures made with cosign, on every forge. It looks in the release for a
   bundle for the asset, which is a file with the asset's name and `.sigstore.json` at the end. It
   also looks for a checksum file that has such a bundle, which is how goreleaser signs a release,
@@ -33,6 +33,10 @@
   checks. You can also set this with the `UBI_NO_VERIFY` env var.
 - `--self-upgrade` now requires the new release of `ubi` to have a signed attestation that verifies.
   Every release of `ubi` since v0.13.0 has one. Pass `--no-verify` with it to turn this check off.
+- Each release archive of `ubi` now has a build provenance attestation, which the release workflow
+  makes. It shows that the archive was built by that workflow in the `ubi` repo. `ubi` checks it
+  when it installs or upgrades `ubi`, and you can check it yourself with
+  `gh attestation verify <file> --repo houseabsolute/ubi`.
 - The `ubi` library has a new `attestations` feature, which is on by default. It adds the
   `sigstore-verify` crate and the crates it needs, and it needs Rust 1.86 or newer. Turn off the
   default features to leave it out.

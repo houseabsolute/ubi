@@ -225,8 +225,8 @@
 //!   every asset in the release, and says which repo and tag the release is for. `ubi` checks that
 //!   GitHub signed it, and that it is for the project and tag being installed.
 //! * Build provenance attestations. A project makes these in a GitHub Actions workflow, with the
-//!   `actions/attest-build-provenance` action. `ubi` checks that the attestation was signed for a
-//!   workflow run in the project's own repo.
+//!   `actions/attest` action or the older `actions/attest-build-provenance` action. `ubi` checks
+//!   that the attestation was signed for a workflow run in the project's own repo.
 //!
 //! Most projects have neither of these, so by default it is not an error when there is nothing to
 //! check. It is an error when GitHub says that a release is immutable but there is no release
