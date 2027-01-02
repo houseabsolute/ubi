@@ -21,7 +21,8 @@
   bundle does not verify, `ubi` stops and installs nothing. For a project on github.com or
   gitlab.com, `ubi` accepts a signature made by the project's own CI. When a bundle is from any
   other signer, `ubi` prints a warning that says who signed, and the signature does not count as a
-  check.
+  check. The same goes for a signature that was made in a CI run for another tag than the one of the
+  release, which is what the signed files of an older release look like in a newer one.
 - Added `--cosign-identity` and `--cosign-issuer` flags, and `UbiBuilder::cosign_identity` and
   `UbiBuilder::cosign_issuer` methods, to say who signs a project's releases with cosign. With
   these, the install fails unless the release has a cosign bundle from that signer that covers the

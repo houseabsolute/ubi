@@ -77,6 +77,9 @@ pub(crate) enum Expected<'a> {
 //   from that signer that covers the asset is a failure.
 // * A bundle that is no use to us, or that we can't get, must not hide another one that is fine.
 //   So we look at all of them before we say that there was nothing to check.
+// * A signature that was made in a CI run for a tag only counts for the release with that tag.
+//   Without this, someone who can change a release could put back the signed files of an older
+//   release, and they would pass.
 pub(crate) async fn check(
     files: &ReleaseFiles<'_>,
     roots: &mut TrustRoots,
@@ -105,10 +108,23 @@ pub(crate) async fn check(
         path: digest.path(),
         sha256_hex: &sha256_hex,
     };
+    // The tag that the forge gives for a release is not signed, so when the caller asked for a
+    // tag, that is the one we go by.
+    let release_tag = files.forge.requested_tag().or(release.tag.as_deref());
     let mut unusable: Vec<(&Candidate<'_>, Unusable)> = vec![];
     let mut lookup_error = None;
     for candidate in &candidates {
-        match check_one(files, roots, expected, candidate, asset_name, &download).await {
+        let res = check_one(
+            files,
+            roots,
+            expected,
+            candidate,
+            asset_name,
+            &download,
+            release_tag,
+        )
+        .await;
+        match res {
             // One signature from the right signer is enough, and stopping here saves the requests
             // for the others.
             Ok(Outcome::Passed(what)) => {
@@ -157,6 +173,7 @@ pub(crate) async fn check(
             }
             Unusable::NotABundle
             | Unusable::KeySigned
+            | Unusable::OtherTag { .. }
             | Unusable::OtherHash
             | Unusable::NotListed => warn!("{}", why.as_warning(candidate, asset_name)),
         }
@@ -189,6 +206,11 @@ enum Unusable {
     KeySigned,
     // The bundle verifies, but not as the signer we expect.
     OtherSigner(Signer),
+    // The bundle verifies and the signer is right, but it was signed in a CI run for another tag.
+    // This is what the signed files of an older release look like when someone puts them into a
+    // newer one. It does not count as a check. It is not a failure either, for the same reason that
+    // an unknown signer is not one. Someone who could do this could also delete the bundle.
+    OtherTag { signed_for: String, release: String },
     // The signed checksum file only lists the asset with a hash that is not SHA-256.
     OtherHash,
     // The signed checksum file has no line for the asset.
@@ -214,6 +236,13 @@ impl Unusable {
                  check the signer, set cosign_identity (--cosign-identity) and cosign_issuer \
                  (--cosign-issuer).",
                 signer.identity, signer.issuer,
+            ),
+            Unusable::OtherTag {
+                signed_for,
+                release,
+            } => format!(
+                "`{bundle_name}` was signed in a CI run for the tag `{signed_for}`, but this \
+                 release has the tag `{release}`, so this does not count as a check",
             ),
             Unusable::OtherHash => format!(
                 "The signed checksum file `{signed_name}` lists `{asset_name}` with a hash that \
@@ -242,6 +271,13 @@ impl Unusable {
                 "`{bundle_name}` is signed by `{}` (issuer `{}`), which is not the cosign identity \
                  and issuer you set",
                 signer.identity, signer.issuer,
+            ),
+            Unusable::OtherTag {
+                signed_for,
+                release,
+            } => format!(
+                "`{bundle_name}` was signed in a CI run for the tag `{signed_for}`, but this \
+                 release has the tag `{release}`",
             ),
             Unusable::OtherHash => {
                 format!("`{signed_name}` lists `{asset_name}` with a hash that is not SHA-256")
@@ -322,6 +358,7 @@ async fn check_one(
     candidate: &Candidate<'_>,
     asset_name: &str,
     download: &Downloaded<'_>,
+    release_tag: Option<&str>,
 ) -> Result<Outcome, CheckError> {
     let bundle_name = &candidate.bundle.name;
     let bundle = match fetch_bundle(files, candidate.bundle).await? {
@@ -372,16 +409,31 @@ async fn check_one(
         "`{bundle_name}` is signed by `{}` (issuer `{}`)",
         signer.identity, signer.issuer,
     );
-
-    match checksums {
+    // This comes before the tag is compared. A checksum file from the right signer that lists the
+    // asset with another digest stops the install, whichever tag it was signed for.
+    let outcome = match checksums {
         Some(checksums) => check_listing(
             &candidate.signed.name,
             &checksums,
             asset_name,
             download.sha256_hex,
-        ),
-        None => Ok(Outcome::Passed(COSIGN_SIGNATURE)),
+        )?,
+        None => Outcome::Passed(COSIGN_SIGNATURE),
+    };
+
+    // A signature from a person, or from a CI run for a branch, names no tag. Then there is
+    // nothing to compare, and the signature counts for any release.
+    if let (Outcome::Passed(_), Some(signed_for), Some(release)) =
+        (&outcome, signer.tag(), release_tag)
+    {
+        if signed_for != release {
+            return Ok(Outcome::Unusable(Unusable::OtherTag {
+                signed_for: signed_for.to_string(),
+                release: release.to_string(),
+            }));
+        }
     }
+    Ok(outcome)
 }
 
 // An asset can be very big, so we give the crate the SHA-256 that we already have, and not the
@@ -582,8 +634,10 @@ impl ReleaseFiles<'_> {
 struct Signer {
     identity: String,
     issuer: String,
-    // Sigstore puts this in a certificate it makes for a CI job.
+    // Sigstore puts these in a certificate it makes for a CI job. The ref is the branch or tag
+    // that the job ran for, like `refs/tags/v1.2.3`.
     source_repo: Option<String>,
+    source_ref: Option<String>,
 }
 
 impl Signer {
@@ -601,7 +655,18 @@ impl Signer {
             source_repo: result
                 .certificate()
                 .and_then(|c| c.ci_claims.source_repository_uri.clone()),
+            source_ref: result
+                .certificate()
+                .and_then(|c| c.ci_claims.source_repository_ref.clone()),
         })
+    }
+
+    // The tag that the CI job ran for, if it ran for a tag.
+    fn tag(&self) -> Option<&str> {
+        self.source_ref
+            .as_deref()
+            .and_then(|r| r.strip_prefix("refs/tags/"))
+            .filter(|tag| !tag.is_empty())
     }
 }
 
@@ -671,6 +736,7 @@ mod tests {
     const GORELEASER_ISSUER: &str = "https://token.actions.githubusercontent.com";
     const GORELEASER_IDENTITY: &str =
         "https://github.com/goreleaser/goreleaser/.github/workflows/release.yml@refs/tags/v2.20.7";
+    const GORELEASER_TAG: &str = "v2.20.7";
     const GORELEASER_ASSET: &str = "goreleaser_Linux_x86_64.tar.gz";
     const GORELEASER_ASSET_SHA256: &str =
         "64e922d54505a8ac65e01b8d494833092c28310c49f4601a41a9d5bc7cda8553";
@@ -707,6 +773,7 @@ mod tests {
     #[test_log::test(tokio::test)]
     async fn signed_checksum_file_from_the_projects_own_workflow_passes() -> Result<()> {
         let mut release = TestRelease::new().await;
+        release.tag = Some(GORELEASER_TAG.to_string());
         release.add_unfetched(GORELEASER_ASSET);
         let checksums = release.add("checksums.txt", GORELEASER_CHECKSUMS, 1).await;
         let bundle = release
@@ -793,6 +860,85 @@ mod tests {
         assert_contains(
             &err,
             "the cosign bundle `checksums.txt.sigstore.json` did not verify for `checksums.txt`",
+        );
+        Ok(())
+    }
+
+    // The bundle was signed in a CI run for the tag v2.20.7. Someone who can change a release could
+    // put the signed files of an older release into a newer one, and this is what that looks like.
+    // It must not count as a check, so that a caller who expects a signature gets an error.
+    #[rstest]
+    #[case::same_tag(Some("v2.20.7"), None, false, Some(true))]
+    #[case::another_tag(Some("v2.20.8"), None, false, Some(false))]
+    #[case::another_tag_with_a_given_signer(Some("v2.20.8"), None, true, None)]
+    // The tag that the forge gives for a release is not signed, so the tag that the caller asked
+    // for wins.
+    #[case::asked_for_the_same_tag(Some("v2.20.8"), Some("v2.20.7"), false, Some(true))]
+    #[case::asked_for_another_tag(Some("v2.20.7"), Some("v2.20.8"), false, Some(false))]
+    #[case::asked_for_another_tag_with_a_given_signer(Some("v2.20.7"), Some("v2.20.8"), true, None)]
+    // With no tag to compare with, the signer is all we can check.
+    #[case::no_tag_known(None, None, false, Some(true))]
+    #[test_log::test(tokio::test)]
+    async fn signature_from_a_ci_run_for_a_tag(
+        #[case] release_tag: Option<&str>,
+        #[case] requested_tag: Option<&str>,
+        #[case] given: bool,
+        #[case] expect_pass: Option<bool>,
+    ) -> Result<()> {
+        let mut release = goreleaser_release(GORELEASER_CHECKSUMS).await;
+        release.tag = release_tag.map(String::from);
+        release.requested_tag = requested_tag.map(String::from);
+
+        let signer = CosignSigner::new(
+            r"https://github\.com/goreleaser/goreleaser/.+",
+            GORELEASER_ISSUER,
+        )?;
+        let expected = if given {
+            Expected::Given(&signer)
+        } else {
+            github_actions(GORELEASER_REPO_URL)
+        };
+        let res = release
+            .check(
+                VerifyMode::WhenPresent,
+                &expected,
+                GORELEASER_ASSET,
+                GORELEASER_ASSET_SHA256,
+            )
+            .await;
+        match expect_pass {
+            Some(true) => assert_eq!(res?, [SIGNED_CHECKSUMS]),
+            Some(false) => assert_eq!(res?, [] as [&str; 0]),
+            None => assert_contains(
+                &res.unwrap_err(),
+                "`checksums.txt.sigstore.json` was signed in a CI run for the tag `v2.20.7`, but \
+                 this release has the tag `v2.20.8`",
+            ),
+        }
+        Ok(())
+    }
+
+    // A checksum file from the right signer that lists the asset with another digest stops the
+    // install, even when it was signed for another tag. The tag only decides whether a match
+    // counts.
+    #[test_log::test(tokio::test)]
+    async fn checksum_file_for_another_tag_with_another_digest_fails() -> Result<()> {
+        let mut release = goreleaser_release(GORELEASER_CHECKSUMS).await;
+        release.tag = Some("v2.20.8".to_string());
+
+        let err = release
+            .check(
+                VerifyMode::WhenPresent,
+                &github_actions(GORELEASER_REPO_URL),
+                GORELEASER_ASSET,
+                &GORELEASER_ASSET_SHA256.replacen('6', "0", 1),
+            )
+            .await
+            .unwrap_err();
+        assert_contains(
+            &err,
+            "the signed checksum file `checksums.txt` lists `goreleaser_Linux_x86_64.tar.gz` with \
+             the hash",
         );
         Ok(())
     }
@@ -944,6 +1090,7 @@ mod tests {
         #[case] expect_ok: bool,
     ) -> Result<()> {
         let mut release = TestRelease::new().await;
+        release.tag = Some(GORELEASER_TAG.to_string());
         release.add_unfetched("goreleaser-installer.exe");
         release.add("checksums.txt", GORELEASER_CHECKSUMS, 1).await;
         release
@@ -1260,14 +1407,19 @@ mod tests {
     // is what `cosign attest-blob` and GitHub's attestation actions make. From the right signer,
     // that is as good as a signature.
     #[rstest]
-    #[case::from_the_projects_own_workflow("https://github.com/cli/cli", true)]
-    #[case::from_another_repo("https://github.com/someone/else", false)]
+    #[case::from_the_projects_own_workflow("https://github.com/cli/cli", "v2.108.0", true)]
+    #[case::from_another_repo("https://github.com/someone/else", "v2.108.0", false)]
+    // The statement was signed in a CI run for the branch `trunk`, which is how the GitHub CLI
+    // makes its releases. A signature like that names no tag, so it counts for any release.
+    #[case::for_any_tag("https://github.com/cli/cli", "v2.109.0", true)]
     #[test_log::test(tokio::test)]
     async fn bundle_with_a_signed_statement_about_the_asset(
         #[case] repo_url: &str,
+        #[case] release_tag: &str,
         #[case] expect_pass: bool,
     ) -> Result<()> {
         let mut release = TestRelease::new().await;
+        release.tag = Some(release_tag.to_string());
         release.add_unfetched(GH_ASSET);
         release
             .add(
@@ -1605,8 +1757,26 @@ mod tests {
             identity: identity.to_string(),
             issuer: issuer.to_string(),
             source_repo: source_repo.map(String::from),
+            source_ref: None,
         };
         assert_eq!(expected.matches(&signer), expect);
+    }
+
+    #[rstest]
+    #[case::tag(Some("refs/tags/v1.2.3"), Some("v1.2.3"))]
+    #[case::tag_with_a_slash(Some("refs/tags/cli/v1.2.3"), Some("cli/v1.2.3"))]
+    #[case::branch(Some("refs/heads/main"), None)]
+    #[case::pull_request(Some("refs/pull/1/merge"), None)]
+    #[case::no_tag_name(Some("refs/tags/"), None)]
+    #[case::not_from_ci(None, None)]
+    fn signer_tag(#[case] source_ref: Option<&str>, #[case] expect: Option<&str>) {
+        let signer = Signer {
+            identity: "someone@example.com".to_string(),
+            issuer: "https://accounts.google.com".to_string(),
+            source_repo: None,
+            source_ref: source_ref.map(String::from),
+        };
+        assert_eq!(signer.tag(), expect);
     }
 
     #[rstest]
@@ -1804,6 +1974,7 @@ mod tests {
 
     async fn goreleaser_release(checksums: &[u8]) -> TestRelease {
         let mut release = TestRelease::new().await;
+        release.tag = Some(GORELEASER_TAG.to_string());
         release.add_unfetched(GORELEASER_ASSET);
         release.add("checksums.txt", checksums, 1).await;
         release
@@ -1824,6 +1995,9 @@ mod tests {
         // The file that was downloaded. Most tests only need its digest, which they make up, and
         // for them this is a path with no file at it.
         download: PathBuf,
+        // The tag that the forge gives for the release, and the tag that the caller asked for.
+        tag: Option<String>,
+        requested_tag: Option<String>,
     }
 
     impl TestRelease {
@@ -1833,6 +2007,8 @@ mod tests {
                 assets: vec![],
                 send_token_to_asset_links: false,
                 download: PathBuf::new(),
+                tag: Some("v1.0.0".to_string()),
+                requested_tag: None,
             }
         }
 
@@ -1872,7 +2048,7 @@ mod tests {
         ) -> Result<Vec<&'static str>> {
             let forge = ForgeType::GitHub.new_forge(
                 "owner/repo".to_string(),
-                None,
+                self.requested_tag.clone(),
                 Some(self.server.url()),
                 Some(TOKEN.to_string()),
             )?;
@@ -1883,7 +2059,7 @@ mod tests {
                 send_token_to_asset_links: self.send_token_to_asset_links,
             };
             let release = ReleaseInfo {
-                tag: Some("v1.0.0".to_string()),
+                tag: self.tag.clone(),
                 immutable: false,
                 assets: self.assets.clone(),
             };

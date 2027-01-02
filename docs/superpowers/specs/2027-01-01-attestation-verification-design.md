@@ -193,6 +193,15 @@ its repo. So the rules depend on whether the user told `ubi` who signs:
   count.
 - **The checks stop at the first pass.** So a bundle that would fail is only a failure when `ubi`
   gets to it before another one passes.
+- **A signature from a CI run for a tag only counts for that tag.** Sigstore puts the ref that a CI
+  job ran for in the certificate. When it is `refs/tags/{tag}`, the tag has to be the one the user
+  asked for, or the tag of the release when they asked for none. A signature for another tag is
+  treated like one from an unknown signer. It gets a warning and does not count, and with the flags
+  it is one of the reasons in the error. This is what the signed files of an older release look like
+  when someone puts them into a newer one. A signed checksum file is read before the tag is
+  compared, so one from the right signer that lists the asset with another digest is still a
+  failure. A certificate with a branch ref, or with no ref, names no tag, so there is nothing to
+  compare.
 - A bundle that was signed with a key has no certificate, so there is no signer to check. It gets a
   warning. With the flags it does not count.
 - A file with the name of a bundle that does not parse as a Sigstore bundle, like one in the format
@@ -353,11 +362,19 @@ The crate is before 1.0 and its API breaks often, so the version is pinned to on
 - The checks do not compare the name of the asset with the subject names in the statement, only the
   digest. Someone who controls the API responses could serve one signed asset of a release under the
   name of another.
-- A cosign signature is not tied to a release. Someone who can change a release can put back a
-  signed file from an older one, with its bundle or its signed checksum file, and the check passes.
-  A bundle for the asset itself is not tied to a file name either. For a signer that is a GitHub
-  Actions workflow run for a tag, comparing the ref in the certificate with the tag of the release
-  would close most of this. That is not done yet.
+- A cosign signature that names no tag is not tied to a release. That covers a signature from a
+  person or a service account, and one from a CI run for a branch. Someone who can change a release
+  can put back a signed file from an older one, with its bundle or its signed checksum file, and the
+  check passes. A bundle for the asset itself is not tied to a file name either.
+- The tag check can turn away a good release. A project whose release workflow runs for one tag and
+  fills a release with another tag, like a `stable` or `v1` release, gets a warning on every
+  install. The install fails with the cosign flags, and with `--require-attestation` when no other
+  check passes.
+- Without `--tag`, the tag to compare with comes from the forge, which is not signed. Someone who
+  can change releases can make an older release the latest one, and its signatures match its tag.
+- A build provenance attestation from GitHub is not tied to a release either. `ubi` does not compare
+  the ref in its certificate with the tag. Only the release attestation of an immutable release
+  names the tag.
 - Without the cosign flags, deleting a bundle from a release turns the check off.
 - A bundle from a private Sigstore instance does not verify against the public root, so it blocks
   the install until the user passes `--no-verify`.

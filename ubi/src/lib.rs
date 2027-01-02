@@ -256,10 +256,11 @@
 //! With them, the install fails unless the release has a bundle from that signer that covers the
 //! asset.
 //!
-//! A `cosign` signature shows that the signer signed the file at some point, not that the file
-//! belongs to this release. Someone who can change a release could put back a signed file from an
-//! older release. The release attestation of an immutable release on github.com does not have this
-//! gap.
+//! A signature that was made in a CI run for a tag only counts for the release with that tag, or
+//! for the tag you set. Any other `cosign` signature shows that the signer signed the file at some
+//! point, not that the file belongs to this release. Someone who can change a release could put
+//! back a signed file from an older release. The release attestation of an immutable release on
+//! github.com does not have this gap.
 //!
 //! There are no checks at all when you set a `url`. GitHub attestations are not checked for GitLab
 //! and Forgejo, for GitHub Enterprise Server, or for GitHub Enterprise Cloud with data residency.

@@ -319,6 +319,17 @@ When you pass these flags, you are telling `ubi` to expect a signature. The inst
 unless the release has a bundle from that signer that covers the asset. A release can have bundles
 from other signers too, and `ubi` only needs one from the signer you named.
 
+A signature that was made in a CI run for a tag says which tag that was. `ubi` then checks that it
+is the tag of the release you are installing from, or the tag you passed with `--tag`. A signature
+for another tag does not count as a check, and `ubi` prints a warning. This is what it looks like
+when someone puts the signed files of an older release into a newer one. With
+`--require-attestation`, the install then fails unless another check passes. With the two cosign
+flags, it fails unless another bundle from that signer passes.
+
+This also turns away a release that a project fills from a CI run for another tag, like a `stable`
+or `v1` release that gets the files of each new version. To install from one of those with the
+cosign flags, you have to pass `--no-verify`.
+
 `ubi` stops at the first bundle that passes, so it may not read every bundle in a release. Some
 things that it finds on the way stop the install whoever the signer is, since they mean that the
 release does not match what was signed:
@@ -346,11 +357,17 @@ A cosign signature has limits that you should know about:
   bundle. So someone who can change a release can swap a file and delete its bundle, and `ubi`
   installs the file. Pass the two flags, or `--require-attestation`, for a project that you know
   signs its releases.
-- A signature shows that the signer signed this file at some point. It does not show that the file
-  belongs to this release. Someone who can change a release could put back a file from an older
-  release, with the bundle that was made for it, and the check passes. A bundle for the asset itself
-  does not name the file either, so any file from that signer passes under any name. For a project
-  on github.com, an immutable release closes this gap, since its release attestation names the tag.
+- A signature that names no tag only shows that the signer signed this file at some point. That is
+  the case for a signature from a person or a service account, and for one from a CI run for a
+  branch. It does not show that the file belongs to this release. Someone who can change a release
+  could put back a file from an older release, with the bundle that was made for it, and the check
+  passes. A bundle for the asset itself does not name the file either, so any file from that signer
+  passes under any name. For a project on github.com, an immutable release closes this gap, since
+  its release attestation names the tag.
+- Without `--tag`, `ubi` installs from the release that the forge says is the latest one, and
+  compares signatures with that release's tag. Someone who can change releases could make an older
+  release the latest one, and its signatures match its own tag. Pass `--tag` to say which release
+  you want.
 
 ## Installed Executable Naming
 
