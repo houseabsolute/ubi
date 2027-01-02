@@ -1,3 +1,8 @@
+[files]
+# These are signed files with base64 data in them. A "fix" to a run of letters that looks like a
+# typo breaks the signature.
+extend-exclude = ["ubi/test-data/attestations/"]
+
 [default.extend-words]
 ue = "ue"
 dows = "dows"

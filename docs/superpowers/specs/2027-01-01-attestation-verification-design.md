@@ -145,27 +145,65 @@ later `--signer-workflow` flag can pin it.
 
 ### Cosign bundle in the release
 
-Runs on every forge. `ubi` looks in the release's asset list for one of these, in this order:
+Runs on every forge. `ubi` looks in the release's asset list for these, in this order:
 
 1. `{asset}.sigstore.json`, a bundle that signs the asset.
-2. A signed checksum file, which is how goreleaser does it. That is a file named `checksums.txt`,
-   `{anything}_checksums.txt`, or `SHA256SUMS`, with a `{that name}.sigstore.json` next to it. `ubi`
-   verifies the bundle against the checksum file, then requires the checksum file to list the asset
-   with the hash of the download. A checksum file with no bundle is ignored.
+2. A signed checksum file, which is how goreleaser does it. That is a file named `SHA256SUMS`,
+   `SHA256SUMS.txt`, or any name that ends with `checksums.txt`, with a `{that name}.sigstore.json`
+   next to it. `ubi` verifies the bundle against the checksum file, then looks for a line in the
+   checksum file that lists the asset. A checksum file with no bundle is ignored.
+
+The first one that passes is enough, and `ubi` does not fetch the rest. A bundle that is no use, or
+that can't be downloaded, does not stop `ubi` from looking at the others. At most five signed
+checksum files are looked at.
+
+The bundle for a checksum file is verified against the whole file. The bundle for the asset is
+verified against the asset's SHA-256, since an asset can be very big. When the library says that a
+SHA-256 is not enough for the bundle, `ubi` reads the whole asset and verifies against that. This is
+what lets it check a signature made with a key like P-384 or Ed25519.
 
 A bundle only means something when `ubi` knows which signer to expect:
 
 | Case                                             | Expected signer                                                                        |
 | ------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `--cosign-identity` and `--cosign-issuer` passed | Those, on any forge. The identity is a regex that has to match the whole SAN           |
 | GitHub, default API URL                          | Issuer `https://token.actions.githubusercontent.com`, source repository is the project |
 | gitlab.com                                       | Issuer `https://gitlab.com`, SAN starts with `https://gitlab.com/{project}//`          |
-| Anything else                                    | None. The user has to pass `--cosign-identity` and `--cosign-issuer`                   |
-| `--cosign-identity` and `--cosign-issuer` passed | Those, on any forge. The identity is a regex matched against the SAN                   |
+| Anything else                                    | None                                                                                   |
 
-If a bundle exists and the signer does not match, the install fails. The error shows the signer that
-was found and says how to pass the identity flags. If a bundle exists and there is no expected
-signer, `ubi` logs a warning and the check does not apply. With `--require-attestation` that means
-the install fails.
+The signers for github.com and gitlab.com are a guess. A real project shows why it can only be a
+guess. The releases of cosign itself are signed with a Google service account, not in a workflow of
+its repo. So the rules depend on whether the user told `ubi` who signs:
+
+- **A bundle that `ubi` looks at and that does not verify is always a failure.** That covers a
+  bundle for a file with another digest, a signature that does not match, and a certificate that
+  does not chain to the public Sigstore root. It is what a swapped asset looks like when its bundle
+  was left in place.
+- **A signed checksum file from a signer that `ubi` accepts, which lists the asset with another
+  SHA-256, is always a failure.**
+- **A bundle that verifies but is not from the guessed signer is a warning.** The same goes for a
+  forge where there is no guess. The warning shows the signer that was found and names the two
+  flags. The signature does not count as a check, so with `--require-attestation` it is not enough.
+  Failing here would protect no one, since someone who could swap an asset could also delete its
+  bundle, and it would break the install of every project that signs in a way `ubi` did not guess.
+- **With the flags, the user expects a signature.** The install fails unless the release has a
+  bundle from that signer that covers the asset. One such bundle is enough, and bundles from other
+  signers do not matter. When there is none, the error says why each bundle that was found did not
+  count.
+- **The checks stop at the first pass.** So a bundle that would fail is only a failure when `ubi`
+  gets to it before another one passes.
+- A bundle that was signed with a key has no certificate, so there is no signer to check. It gets a
+  warning. With the flags it does not count.
+- A file with the name of a bundle that does not parse as a Sigstore bundle, like one in the format
+  that cosign 2 wrote, gets a warning. With the flags it does not count.
+- A signed checksum file that does not list the asset, or lists it with a hash that is not 64 hex
+  characters long, gives nothing to check. It gets a warning. With the flags it does not count.
+- A bundle or checksum file that can't be downloaded only matters when no other bundle passes. Then
+  it is a failure with the flags, and with `--require-attestation` when no other check has passed.
+  Otherwise it is a warning.
+
+The bundle and the checksum file are release assets, so the forge token goes to them by the same
+rules as the download of the asset itself, including `--send-token-to-asset-links`.
 
 ## Trust Roots
 
@@ -216,7 +254,8 @@ attestations would fail to verify most of the time.
 
 - `--require-attestation` and `--no-verify` conflict with each other.
 - `--require-attestation` conflicts with `--url`.
-- `--cosign-identity` and `--cosign-issuer` must be passed together.
+- `--cosign-identity` and `--cosign-issuer` must be passed together. They conflict with `--url` and
+  `--no-verify`.
 - All four conflict with `--completion`. All but `--no-verify` conflict with `--self-upgrade`.
 
 ## Why `sigstore-verify`
@@ -253,6 +292,7 @@ The crate is before 1.0 and its API breaks often, so the version is pinned to on
   response picks the host.
 - `ubi/src/verify/cosign.rs` (new): finds bundle assets, parses checksum files, and holds the
   expected signer rules.
+- `ubi/src/verify/http.rs` (new): the timeout and the size limit for the small signed files.
 - `ubi/src/verify/trust_root.rs` (new): the built-in roots and the TUF refresh.
 - `ubi/src/picker.rs`: a test that a `.sigstore.json` file is never picked as the asset to install.
 - `ubi/src/builder.rs`, `ubi-cli/src/main.rs`: the new options and their conflicts.
@@ -309,6 +349,25 @@ The crate is before 1.0 and its API breaks often, so the version is pinned to on
 - The checks do not compare the name of the asset with the subject names in the statement, only the
   digest. Someone who controls the API responses could serve one signed asset of a release under the
   name of another.
+- A cosign signature is not tied to a release. Someone who can change a release can put back a
+  signed file from an older one, with its bundle or its signed checksum file, and the check passes.
+  A bundle for the asset itself is not tied to a file name either. For a signer that is a GitHub
+  Actions workflow run for a tag, comparing the ref in the certificate with the tag of the release
+  would close most of this. That is not done yet.
+- Without the cosign flags, deleting a bundle from a release turns the check off.
+- A bundle from a private Sigstore instance does not verify against the public root, so it blocks
+  the install until the user passes `--no-verify`.
+- A checksum file does not say which hash it uses. A line with 64 hex characters is taken as
+  SHA-256, so a signed file of SHA3-256 or BLAKE2s hashes fails the install.
+- A line in a checksum file matches the asset by the last part of its path, so `linux/tool` and
+  `windows/tool` both count as `tool`. The download only has to match one of them.
+- Any bundle named `{asset}.sigstore.json` from the expected signer counts, including one that holds
+  an in-toto attestation of any kind, as long as the asset's SHA-256 is one of its subjects. A
+  statement that only has SHA-512 subjects fails the install.
+- The fields of a bundle that say how it was signed are not themselves signed. Someone who can
+  change a release can edit a bundle so that it looks key-signed, which gets a warning, or so that
+  `ubi` has to read the whole asset into memory to check it. Neither gets a swapped file past a
+  check that would have caught it, since that person could also delete the bundle.
 - With the default features, a self-upgrade needs the TUF fetch to work most of the time. On a
   network that blocks it, the user has to pass `--no-verify`.
 

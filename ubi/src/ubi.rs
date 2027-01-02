@@ -1,6 +1,7 @@
 use crate::{extension::Extension, forge::Forge, installer::Installer, picker::AssetPicker};
 use anyhow::{anyhow, Context, Result};
 use log::debug;
+use regex::Regex;
 use reqwest::{
     header::{HeaderValue, ACCEPT, CONTENT_DISPOSITION},
     Client, StatusCode,
@@ -26,6 +27,7 @@ pub struct Ubi<'a> {
     min_age_days: Option<u32>,
     send_token_to_asset_links: bool,
     verify_mode: VerifyMode,
+    cosign_signer: Option<CosignSigner>,
 }
 
 // What to do about the signed attestations for a release asset.
@@ -78,6 +80,33 @@ impl TryFrom<AssetHelper> for Asset {
 pub(crate) struct ReleaseInfo {
     pub(crate) tag: Option<String>,
     pub(crate) immutable: bool,
+    // Every asset in the release. A cosign bundle or a signed checksum file is an asset too, next
+    // to the one it covers.
+    pub(crate) assets: Vec<Asset>,
+}
+
+// Who the caller says signs a project's releases with cosign.
+#[derive(Clone, Debug)]
+#[cfg_attr(not(feature = "attestations"), allow(dead_code))]
+pub(crate) struct CosignSigner {
+    // This has to match the whole identity in the signing certificate.
+    pub(crate) identity: Regex,
+    pub(crate) issuer: String,
+}
+
+impl CosignSigner {
+    #[cfg_attr(not(feature = "attestations"), allow(dead_code))]
+    pub(crate) fn new(identity: &str, issuer: &str) -> Result<Self> {
+        // A regex matches anywhere in a string by default. Then `https://github.com/owner/repo/`
+        // would also match an identity that only has that text somewhere in it, like a workflow in
+        // a repo that someone else owns. So the regex has to match the whole identity.
+        let identity = Regex::new(&format!("^(?:{identity})$"))
+            .with_context(|| format!("the cosign identity `{identity}` is not a valid regex"))?;
+        Ok(CosignSigner {
+            identity,
+            issuer: issuer.to_string(),
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -100,6 +129,7 @@ impl<'a> Ubi<'a> {
         min_age_days: Option<u32>,
         send_token_to_asset_links: bool,
         verify_mode: VerifyMode,
+        cosign_signer: Option<CosignSigner>,
     ) -> Ubi<'a> {
         Ubi {
             forge,
@@ -110,6 +140,7 @@ impl<'a> Ubi<'a> {
             min_age_days,
             send_token_to_asset_links,
             verify_mode,
+            cosign_signer,
         }
     }
 
@@ -154,29 +185,32 @@ impl<'a> Ubi<'a> {
         asset_name: &str,
         download: &Download,
     ) -> Result<()> {
-        crate::verify::verify_download(
-            self.verify_mode,
-            &self.forge,
-            &self.reqwest_client,
-            release,
-            asset_name,
-            &download.archive_path,
-        )
+        crate::verify::Verifier {
+            mode: self.verify_mode,
+            forge: &self.forge,
+            client: &self.reqwest_client,
+            cosign_signer: self.cosign_signer.as_ref(),
+            send_token_to_asset_links: self.send_token_to_asset_links,
+        }
+        .verify_download(release, asset_name, &download.archive_path)
         .await
     }
 
     // Without the `attestations` feature there is no code to check anything with. The builder
-    // rejects `require_attestation` in that case, so nobody is promised a check that can't happen.
+    // rejects `require_attestation` and a cosign signer in that case, so nobody is promised a check
+    // that can't happen.
+    //
+    // This returns a future that is already done, so that the caller is the same with and without
+    // the feature.
     #[cfg(not(feature = "attestations"))]
-    #[allow(clippy::unused_async, clippy::unused_self, clippy::unnecessary_wraps)]
-    async fn verify_download(
+    fn verify_download(
         &self,
         _release: Option<&ReleaseInfo>,
         _asset_name: &str,
         _download: &Download,
-    ) -> Result<()> {
-        let _ = self.verify_mode;
-        Ok(())
+    ) -> std::future::Ready<Result<()>> {
+        let _ = (self.verify_mode, &self.cosign_signer);
+        std::future::ready(Ok(()))
     }
 
     #[cfg(test)]
@@ -209,6 +243,7 @@ impl<'a> Ubi<'a> {
         let info = ReleaseInfo {
             tag: release.tag,
             immutable: release.immutable,
+            assets: release.assets.clone(),
         };
 
         let asset = self.asset_picker.pick_asset(release.assets)?;

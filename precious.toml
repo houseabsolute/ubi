@@ -110,7 +110,9 @@ lint_failure_exit_codes = 1
 [commands.typos]
 type = "both"
 include = "**/*"
-cmd = "typos"
+# precious passes each file by name, and typos only applies the excludes in `.typos.toml` to a file
+# it is given by name when this flag is set.
+cmd = ["typos", "--force-exclude"]
 tidy_flags = "--write-changes"
 invoke = "once"
 ok-exit-codes = 0

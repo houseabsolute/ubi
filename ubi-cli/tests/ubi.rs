@@ -72,6 +72,73 @@ fn ubi_with_require_attestation(td: TempDir, ubi: &Path) -> Result<()> {
     )
 }
 
+// goreleaser signs the checksum file of each release with cosign, in a workflow in its own repo.
+// This checks a real signed checksum file end to end. The release is also immutable, so the
+// release attestation passes too, and we look at the output to see that both checks ran.
+#[rstest]
+#[serial]
+fn goreleaser_with_signed_checksums(td: TempDir, ubi: &Path) -> Result<()> {
+    clean_tempdir(td.path())?;
+    env::set_current_dir(td.path())?;
+
+    let output = process::Command::new(ubi)
+        .args([
+            "--project",
+            "goreleaser/goreleaser",
+            "--tag",
+            "v2.20.7",
+            "--require-attestation",
+            "--verbose",
+        ])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "ubi failed: {stderr}");
+    assert!(
+        stderr.contains("release attestation") && stderr.contains("signed checksum file for"),
+        "stderr was: {stderr}",
+    );
+    assert!(
+        make_exe_pathbuf(&["bin", "goreleaser"]).exists(),
+        "goreleaser was installed",
+    );
+
+    Ok(())
+}
+
+// The same release, with the wrong signer named. The signature is fine, but it is not from who we
+// said to expect, so nothing may be installed.
+#[rstest]
+#[serial]
+fn goreleaser_with_the_wrong_cosign_identity_fails(td: TempDir, ubi: &Path) -> Result<()> {
+    clean_tempdir(td.path())?;
+    env::set_current_dir(td.path())?;
+
+    let output = process::Command::new(ubi)
+        .args([
+            "--project",
+            "goreleaser/goreleaser",
+            "--tag",
+            "v2.20.7",
+            "--cosign-identity",
+            "someone@example\\.com",
+            "--cosign-issuer",
+            "https://accounts.google.com",
+        ])
+        .output()?;
+    assert!(!output.status.success(), "ubi should have failed");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("which is not the cosign identity and issuer you set"),
+        "stderr was: {stderr}",
+    );
+    assert!(
+        !make_exe_pathbuf(&["bin", "goreleaser"]).exists(),
+        "nothing should have been installed",
+    );
+
+    Ok(())
+}
+
 // This release is from before GitHub had attestations, so it has none.
 #[rstest]
 #[serial]

@@ -213,12 +213,13 @@
 //!
 //! ## Verifying Signed Attestations
 //!
-//! With the `attestations` feature, which is on by default, `ubi` checks any signed attestation it
-//! can find for a release asset before it installs from it. An attestation is a signed statement
-//! about a file, which names the file by its SHA-256 digest. If an attestation does not verify,
-//! [`Ubi::install_binary`] returns an error and installs nothing.
+//! With the `attestations` feature, which is on by default, `ubi` checks any signed attestation or
+//! signature it can find for a release asset before it installs from it. An attestation is a signed
+//! statement about a file, which names the file by its SHA-256 digest. If one of these does not
+//! verify, [`Ubi::install_binary`] returns an error and installs nothing.
 //!
-//! For now, `ubi` can only check attestations for projects on github.com. There are two kinds:
+//! For a project on github.com, `ubi` asks GitHub for the attestations for the file. There are two
+//! kinds:
 //!
 //! * Release attestations. GitHub signs one of these itself for every immutable release. It lists
 //!   every asset in the release, and says which repo and tag the release is for. `ubi` checks that
@@ -229,8 +230,8 @@
 //!
 //! Most projects have neither of these, so by default it is not an error when there is nothing to
 //! check. It is an error when GitHub says that a release is immutable but there is no release
-//! attestation for the asset, or when you call [`UbiBuilder::require_attestation`] and no
-//! attestation verifies.
+//! attestation for the asset, or when you call [`UbiBuilder::require_attestation`] and nothing
+//! verifies.
 //!
 //! `ubi` looks up attestations by the digest of the file it downloaded. If someone swaps a file on
 //! a release that is not immutable, the new file has no attestations, which looks the same as a
@@ -245,9 +246,24 @@
 //! Sigstore use. It has one built in, and when that one is too old, it fetches the current one
 //! from `tuf-repo.github.com` or `tuf-repo-cdn.sigstore.dev`.
 //!
-//! There are no checks when you set a `url`, for GitLab and Forgejo, for GitHub Enterprise Server,
-//! or for GitHub Enterprise Cloud with data residency. Call [`UbiBuilder::skip_verification`] to
-//! turn the checks off.
+//! On every forge, `ubi` also looks in the release for a signature made with `cosign`. That is
+//! either a bundle for the asset, which is a file with the asset's name and `.sigstore.json` at
+//! the end, or a checksum file that lists the asset and has such a bundle of its own. A signature
+//! only means something when `ubi` knows who should have made it. For a project on github.com or
+//! gitlab.com, it accepts a signature made by the project's own CI. For any other signer, call
+//! [`UbiBuilder::cosign_identity`] and [`UbiBuilder::cosign_issuer`]. Without those, a bundle from
+//! a signer that `ubi` can't confirm only gets a warning in the log, and does not count as a check.
+//! With them, the install fails unless the release has a bundle from that signer that covers the
+//! asset.
+//!
+//! A `cosign` signature shows that the signer signed the file at some point, not that the file
+//! belongs to this release. Someone who can change a release could put back a signed file from an
+//! older release. The release attestation of an immutable release on github.com does not have this
+//! gap.
+//!
+//! There are no checks at all when you set a `url`. GitHub attestations are not checked for GitLab
+//! and Forgejo, for GitHub Enterprise Server, or for GitHub Enterprise Cloud with data residency.
+//! Call [`UbiBuilder::skip_verification`] to turn the checks off.
 //!
 //! ## Features
 //!

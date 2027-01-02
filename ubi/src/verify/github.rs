@@ -1,15 +1,18 @@
-use super::trust_root::TrustRoots;
+use super::{
+    http::{read_body_up_to, MAX_FILE_BYTES, TIMEOUT},
+    trust_root::TrustRoots,
+    CheckError,
+};
 use crate::{forge::Forge, ubi::ReleaseInfo};
 use anyhow::{anyhow, Context, Result};
 use log::{debug, warn};
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use sigstore_verify::{
     trust_root::SigstoreInstance,
     types::{Bundle, Sha256Hash, SignatureContent},
     IdentityMatcher, VerificationPolicy,
 };
-use std::time::Duration;
 use url::Url;
 
 const RELEASE_PREDICATE_TYPE: &str = "https://in-toto.io/attestation/release/v0.2";
@@ -19,31 +22,14 @@ const PROVENANCE_PREDICATE_TYPE: &str = "https://slsa.dev/provenance/v1";
 const RELEASE_SIGNER: &str = "https://dotcom.releases.github.com";
 // A build provenance attestation is signed with a certificate that Sigstore issued for a GitHub
 // Actions OIDC token.
-const ACTIONS_OIDC_ISSUER: &str = "https://token.actions.githubusercontent.com";
+pub(super) const ACTIONS_OIDC_ISSUER: &str = "https://token.actions.githubusercontent.com";
 
 // We ask for 100 attestations per page, and one file rarely has more than a few. The cap keeps a
 // server that keeps sending `next` links from sending us into an endless loop.
 const MAX_ATTESTATION_PAGES: usize = 5;
 
-// A bundle is a few kilobytes of JSON. This is far more than any real one, and it stops a bad
-// server from making us hold a huge file in memory.
-const MAX_BUNDLE_BYTES: usize = 10 * 1024 * 1024;
-
-// The bundle comes from a host that an unsigned API response names, and our HTTP client has no
-// timeout of its own, so that a big download can take as long as it needs. Without this, a host
-// that sends its answer very slowly could hang an install.
-const BUNDLE_TIMEOUT: Duration = Duration::from_secs(30);
-
 pub(crate) const RELEASE_ATTESTATION: &str = "release attestation";
 pub(crate) const PROVENANCE_ATTESTATION: &str = "build provenance attestation";
-
-pub(crate) enum CheckError {
-    // We could not find out which attestations exist, or could not read one. The caller decides
-    // whether that stops the install.
-    Lookup(anyhow::Error),
-    // An attestation that has to verify did not, or one that has to exist does not.
-    Failed(anyhow::Error),
-}
 
 // Checks the GitHub attestations for a file with the given digest, and returns the kinds that
 // passed. An empty list means there were none to check.
@@ -272,7 +258,7 @@ async fn fetch_bundle(client: &Client, url: &Url) -> Result<String> {
     // why the request failed, like a timeout or a refused connection.
     let mut resp = client
         .get(url.clone())
-        .timeout(BUNDLE_TIMEOUT)
+        .timeout(TIMEOUT)
         .send()
         .await
         .map_err(|e| {
@@ -282,7 +268,7 @@ async fn fetch_bundle(client: &Client, url: &Url) -> Result<String> {
     if resp.status() != StatusCode::OK {
         return Err(anyhow!("error requesting {shown}: {}", resp.status()));
     }
-    let Some(compressed) = read_body_up_to(&mut resp, MAX_BUNDLE_BYTES)
+    let Some(compressed) = read_body_up_to(&mut resp, MAX_FILE_BYTES)
         .await
         .map_err(|e| {
             anyhow::Error::new(e.without_url()).context(format!(
@@ -296,7 +282,7 @@ async fn fetch_bundle(client: &Client, url: &Url) -> Result<String> {
     // The block starts with the size of what is in it, so we can check that before we unpack it.
     let len = snap::raw::decompress_len(&compressed)
         .with_context(|| format!("the attestation bundle at {shown} is not snappy data"))?;
-    if len > MAX_BUNDLE_BYTES {
+    if len > MAX_FILE_BYTES {
         return Err(anyhow!("the attestation bundle at {shown} is too big"));
     }
     let json = snap::raw::Decoder::new()
@@ -304,20 +290,6 @@ async fn fetch_bundle(client: &Client, url: &Url) -> Result<String> {
         .with_context(|| format!("failed to unpack the attestation bundle from {shown}"))?;
     String::from_utf8(json)
         .with_context(|| format!("the attestation bundle at {shown} is not UTF-8"))
-}
-
-// Reads the body a piece at a time, and returns `None` as soon as it is bigger than `max`. A server
-// does not have to say how long its answer is, so this is the only way to never hold more than
-// `max` bytes of it.
-async fn read_body_up_to(resp: &mut Response, max: usize) -> reqwest::Result<Option<Vec<u8>>> {
-    let mut body = vec![];
-    while let Some(chunk) = resp.chunk().await? {
-        if body.len() + chunk.len() > max {
-            return Ok(None);
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(Some(body))
 }
 
 #[derive(Debug, Deserialize)]
@@ -463,44 +435,5 @@ impl KindCheck {
             )),
             None => Ok(false),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mockito::Server;
-
-    #[rstest::rstest]
-    #[case::smaller(21, Some(20))]
-    #[case::same_size(20, Some(20))]
-    #[case::bigger(19, None)]
-    // Each piece of the body fits, but the whole body does not.
-    #[case::bigger_in_total(15, None)]
-    #[test_log::test(tokio::test)]
-    async fn read_body_up_to_stops_at_the_limit(
-        #[case] max: usize,
-        #[case] expect_len: Option<usize>,
-    ) -> Result<()> {
-        let mut server = Server::new_async().await;
-        server
-            .mock("GET", "/body")
-            .with_status(200)
-            .with_chunked_body(|w| {
-                // The flush sends the first half on its own, so that the body comes in two pieces.
-                w.write_all(&[b'x'; 10])?;
-                w.flush()?;
-                w.write_all(&[b'x'; 10])
-            })
-            .create_async()
-            .await;
-
-        let mut resp = Client::new()
-            .get(format!("{}/body", server.url()))
-            .send()
-            .await?;
-        let body = read_body_up_to(&mut resp, max).await?;
-        assert_eq!(body.map(|b| b.len()), expect_len);
-        Ok(())
     }
 }

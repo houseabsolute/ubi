@@ -367,6 +367,14 @@ impl Forge {
             && self.api_base_url.origin() == github::DEFAULT_API_BASE_URL.origin()
     }
 
+    // A GitLab server that someone hosts themselves gives its CI jobs tokens from its own issuer,
+    // so what we know about who signs for a project on gitlab.com does not hold there.
+    #[cfg(feature = "attestations")]
+    pub(crate) fn is_gitlab_dot_com(&self) -> bool {
+        self.forge_type == ForgeType::GitLab
+            && self.api_base_url.origin() == gitlab::DEFAULT_API_BASE_URL.origin()
+    }
+
     fn is_forge_url(&self, url: &Url) -> bool {
         let origin = url.origin();
         if origin == self.api_base_url.origin() {
@@ -1090,6 +1098,31 @@ mod tests {
                 None,
             )?;
             assert_eq!(forge.is_github_dot_com(), expect, "{what}");
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "attestations")]
+    #[test]
+    fn is_gitlab_dot_com() -> Result<()> {
+        for (forge_type, api_base, expect) in [
+            (ForgeType::GitLab, None, true),
+            (
+                ForgeType::GitLab,
+                Some("https://gitlab.example.com/api/v4"),
+                false,
+            ),
+            (ForgeType::GitHub, None, false),
+            (ForgeType::Forgejo, None, false),
+        ] {
+            let what = format!("{forge_type:?} with {api_base:?}");
+            let forge = forge_type.new_forge(
+                "some/project".to_string(),
+                None,
+                api_base.map(String::from),
+                None,
+            )?;
+            assert_eq!(forge.is_gitlab_dot_com(), expect, "{what}");
         }
         Ok(())
     }

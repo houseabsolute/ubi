@@ -3,7 +3,7 @@ use anyhow::{anyhow, Context, Result};
 use log::{debug, warn};
 use sigstore_verify::{
     trust_root::{SigstoreInstance, TrustedRoot, TufConfig},
-    types::{Bundle, Sha256Hash},
+    types::{Artifact, Bundle},
     VerificationPolicy, VerificationResult,
 };
 use std::time::Duration;
@@ -63,7 +63,7 @@ impl TrustRoots {
     pub(crate) async fn verify(
         &mut self,
         instance: SigstoreInstance,
-        digest: &Sha256Hash,
+        artifact: impl Into<Artifact<'_>> + Copy,
         bundle: &Bundle,
         policy: &VerificationPolicy,
     ) -> Result<VerificationResult> {
@@ -77,7 +77,7 @@ impl TrustRoots {
         }
         let current = slot.as_mut().expect("we just filled this in");
 
-        let err = match sigstore_verify::verify(*digest, bundle, policy, &current.trusted) {
+        let err = match sigstore_verify::verify(artifact, bundle, policy, &current.trusted) {
             Ok(result) => return Ok(result),
             Err(e) => e,
         };
@@ -96,7 +96,7 @@ impl TrustRoots {
                 Ok(root) => {
                     current.trusted = root;
                     return Ok(sigstore_verify::verify(
-                        *digest,
+                        artifact,
                         bundle,
                         policy,
                         &current.trusted,

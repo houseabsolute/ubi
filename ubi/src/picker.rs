@@ -1514,6 +1514,21 @@ mod test {
         None,
         0
     )]
+    // A release that is signed with cosign has a bundle next to each asset, and sometimes a signed
+    // checksum file. We read those to check the asset, but they are never what we install.
+    #[case::never_pick_a_cosign_bundle_or_a_checksum_file(
+        "x86_64-unknown-linux-gnu",
+        &[
+            "cosign-linux-amd64-kms.sigstore.json",
+            "cosign-linux-amd64.sigstore.json",
+            "cosign_checksums.txt",
+            "cosign_checksums.txt.sigstore.json",
+            "cosign-linux-amd64",
+        ],
+        None,
+        None,
+        4
+    )]
     #[allow(non_snake_case)]
     fn pick_asset(
         #[case] platform_name: &str,

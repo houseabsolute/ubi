@@ -1,0 +1,2 @@
+# Tests check signatures over these files, so a checkout must not change their line endings.
+ubi/test-data/attestations/*.txt -text

@@ -42,10 +42,11 @@ zstd.workspace = true
 
 [features]
 default = ["attestations", "rustls-tls"]
-## enables checking the signed attestations for a release asset before installing from it. This
-## adds the `sigstore-verify` crate, which always uses `aws-lc-rs` for its crypto, even when you
-## pick one of the `native-tls` features. It needs Rust 1.86 or newer. Without this feature, `ubi`
-## checks nothing, and `UbiBuilder::require_attestation` makes `UbiBuilder::build` return an error.
+## enables checking the signed attestations and cosign signatures for a release asset before
+## installing from it. This adds the `sigstore-verify` crate, which always uses `aws-lc-rs` for its
+## crypto, even when you pick one of the `native-tls` features. It needs Rust 1.86 or newer. Without
+## this feature, `ubi` checks nothing, and `UbiBuilder::require_attestation` and
+## `UbiBuilder::cosign_identity` make `UbiBuilder::build` return an error.
 attestations = ["dep:serde_json", "dep:sha2", "dep:sigstore-verify", "dep:snap"]
 ## enables the `rustls` feature for the `reqwest` crate, which uses `aws-lc-rs` as the crypto
 ## provider unless the application has installed another one as the `rustls` default. Building

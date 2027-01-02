@@ -14,11 +14,23 @@
   install from an immutable release. For any other release, a swapped file has no attestation, which
   is not an error unless you pass `--require-attestation`. Each install from GitHub now makes one
   more API request, to look up the attestations.
+- `ubi` now also checks signatures made with cosign, on every forge. It looks in the release for a
+  bundle for the asset, which is a file with the asset's name and `.sigstore.json` at the end. It
+  also looks for a checksum file that has such a bundle, which is how goreleaser signs a release,
+  and then checks that the checksum file lists the asset with the SHA-256 of the download. If a
+  bundle does not verify, `ubi` stops and installs nothing. For a project on github.com or
+  gitlab.com, `ubi` accepts a signature made by the project's own CI. When a bundle is from any
+  other signer, `ubi` prints a warning that says who signed, and the signature does not count as a
+  check.
+- Added `--cosign-identity` and `--cosign-issuer` flags, and `UbiBuilder::cosign_identity` and
+  `UbiBuilder::cosign_issuer` methods, to say who signs a project's releases with cosign. With
+  these, the install fails unless the release has a cosign bundle from that signer that covers the
+  asset. You can also set these with the `UBI_COSIGN_IDENTITY` and `UBI_COSIGN_ISSUER` env vars.
 - Added a `--require-attestation` flag and a `UbiBuilder::require_attestation` method. With this,
-  the install fails unless the release asset has a signed attestation that verifies. You can also
-  set this with the `UBI_REQUIRE_ATTESTATION` env var.
-- Added a `--no-verify` flag and a `UbiBuilder::skip_verification` method, which turn off the
-  attestation checks. You can also set this with the `UBI_NO_VERIFY` env var.
+  the install fails unless the release asset has a signed attestation or cosign signature that
+  verifies. You can also set this with the `UBI_REQUIRE_ATTESTATION` env var.
+- Added a `--no-verify` flag and a `UbiBuilder::skip_verification` method, which turn off these
+  checks. You can also set this with the `UBI_NO_VERIFY` env var.
 - `--self-upgrade` now requires the new release of `ubi` to have a signed attestation that verifies.
   Every release of `ubi` since v0.13.0 has one. Pass `--no-verify` with it to turn this check off.
 - The `ubi` library has a new `attestations` feature, which is on by default. It adds the

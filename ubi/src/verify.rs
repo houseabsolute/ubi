@@ -1,79 +1,139 @@
-//! Checks the signed attestations for a release asset before we install from it.
+//! Checks the signed attestations and signatures for a release asset before we install from it.
 //!
 //! The design is in `docs/superpowers/specs/2027-01-01-attestation-verification-design.md`.
 
+mod cosign;
 mod github;
+mod http;
 mod trust_root;
 
 use crate::{
     forge::Forge,
-    ubi::{ReleaseInfo, VerifyMode},
+    ubi::{CosignSigner, ReleaseInfo, VerifyMode},
 };
 use anyhow::{anyhow, Context, Result};
-use github::CheckError;
+use cosign::{Expected, ReleaseFiles};
 use log::{debug, info, warn};
 use reqwest::Client;
 use sha2::{Digest, Sha256};
 use std::{fmt::Write as _, fs::File, io::Read, path::Path};
 use trust_root::TrustRoots;
 
-// Checks a downloaded asset against whatever signed attestations exist for it. The rules are:
-//
-// * A check that fails is an error.
-// * When there is nothing to check, that is only an error if the caller requires an attestation.
-// * A release with no release info is a `--url` download. We never ask the forge about those, so
-//   there is nothing to check them against.
-pub(crate) async fn verify_download(
-    mode: VerifyMode,
-    forge: &Forge,
-    client: &Client,
-    release: Option<&ReleaseInfo>,
-    asset_name: &str,
-    path: &Path,
-) -> Result<()> {
-    if mode == VerifyMode::Skip {
-        debug!("not checking attestations for `{asset_name}`, as asked");
-        return Ok(());
-    }
-
-    let res = match release {
-        Some(release) if forge.is_github_dot_com() => {
-            let sha256_hex = sha256_hex_of_file(path)?;
-            debug!("the SHA-256 of `{asset_name}` is {sha256_hex}");
-            let mut roots = TrustRoots::new();
-            check_github(
-                mode,
-                forge,
-                client,
-                &mut roots,
-                release,
-                asset_name,
-                &sha256_hex,
-            )
-            .await
-        }
-        _ => Ok(vec![]),
-    };
-    let passed = res.and_then(|passed| require_a_pass(mode, asset_name, passed));
-
-    // A bug in a check, or a network that can't reach the TUF servers, must not leave someone with
-    // no way to install, so we say how to turn the checks off.
-    let passed = passed.with_context(|| {
-        format!(
-            "`{asset_name}` did not pass the attestation checks, so it was not installed - to \
-             install without these checks, set skip_verification (--no-verify)",
-        )
-    })?;
-
-    if passed.is_empty() {
-        debug!("found nothing signed to check `{asset_name}` against");
-    } else {
-        info!("Verified the {} for {asset_name}", passed.join(" and "));
-    }
-    Ok(())
+pub(crate) enum CheckError {
+    // We could not find out what signed material exists, or could not get it. The caller decides
+    // whether that stops the install.
+    Lookup(anyhow::Error),
+    // Something that has to verify did not, or something that has to exist does not.
+    Failed(anyhow::Error),
 }
 
-// This is apart from `verify_download` so that tests can run it against a mock server, which
+pub(crate) struct Verifier<'a> {
+    pub(crate) mode: VerifyMode,
+    pub(crate) forge: &'a Forge,
+    pub(crate) client: &'a Client,
+    pub(crate) cosign_signer: Option<&'a CosignSigner>,
+    pub(crate) send_token_to_asset_links: bool,
+}
+
+impl Verifier<'_> {
+    // Checks a downloaded asset against whatever signed material exists for it. The rules are:
+    //
+    // * A check that fails is an error.
+    // * When there is nothing to check, that is only an error if the caller requires an
+    //   attestation, or told us who signs the project's releases with cosign.
+    // * A release with no release info is a `--url` download. We never ask the forge about those,
+    //   so there is nothing to check them against.
+    pub(crate) async fn verify_download(
+        &self,
+        release: Option<&ReleaseInfo>,
+        asset_name: &str,
+        path: &Path,
+    ) -> Result<()> {
+        if self.mode == VerifyMode::Skip {
+            debug!("not checking attestations for `{asset_name}`, as asked");
+            return Ok(());
+        }
+
+        let res = match release {
+            Some(release) => self.run_checks(release, asset_name, path).await,
+            None => Ok(vec![]),
+        };
+        let passed = res.and_then(|passed| require_a_pass(self.mode, asset_name, passed));
+
+        // A bug in a check, or a network that can't reach the TUF servers, must not leave someone
+        // with no way to install, so we say how to turn the checks off. A cosign signer can't be
+        // set together with that option, so we say that too.
+        let passed = passed.with_context(|| {
+            let how = if self.cosign_signer.is_some() {
+                "stop setting the cosign identity and issuer, and set skip_verification \
+                 (--no-verify)"
+            } else {
+                "set skip_verification (--no-verify)"
+            };
+            format!(
+                "`{asset_name}` did not pass the attestation checks, so it was not installed - to \
+                 install without these checks, {how}",
+            )
+        })?;
+
+        if passed.is_empty() {
+            debug!("found nothing signed to check `{asset_name}` against");
+        } else {
+            info!("Verified the {} for {asset_name}", join_list(&passed));
+        }
+        Ok(())
+    }
+
+    async fn run_checks(
+        &self,
+        release: &ReleaseInfo,
+        asset_name: &str,
+        path: &Path,
+    ) -> Result<Vec<&'static str>> {
+        let mut roots = TrustRoots::new();
+        let mut digest = FileDigest::new(path);
+        let mut passed = vec![];
+
+        if self.forge.is_github_dot_com() {
+            let sha256_hex = digest.hex()?.to_string();
+            passed.extend(
+                check_github(
+                    self.mode,
+                    self.forge,
+                    self.client,
+                    &mut roots,
+                    release,
+                    asset_name,
+                    &sha256_hex,
+                )
+                .await?,
+            );
+        }
+
+        let files = ReleaseFiles {
+            forge: self.forge,
+            client: self.client,
+            send_token_to_asset_links: self.send_token_to_asset_links,
+        };
+        let expected = Expected::for_forge(self.forge, self.cosign_signer);
+        passed.extend(
+            check_cosign(
+                still_need_a_pass(self.mode, &passed),
+                &files,
+                &mut roots,
+                &expected,
+                release,
+                asset_name,
+                &mut digest,
+            )
+            .await?,
+        );
+
+        Ok(passed)
+    }
+}
+
+// This is apart from `Verifier` so that tests can run it against a mock server, which
 // `Forge::is_github_dot_com` rules out.
 async fn check_github(
     mode: VerifyMode,
@@ -105,6 +165,51 @@ async fn check_github(
     }
 }
 
+// This is apart from `Verifier` so that tests can say which signer to expect for a project on a
+// mock server.
+async fn check_cosign(
+    need_a_pass: bool,
+    files: &ReleaseFiles<'_>,
+    roots: &mut TrustRoots,
+    expected: &Expected<'_>,
+    release: &ReleaseInfo,
+    asset_name: &str,
+    digest: &mut FileDigest<'_>,
+) -> Result<Vec<&'static str>> {
+    match cosign::check(files, roots, expected, release, asset_name, digest).await {
+        Ok(passed) => Ok(passed),
+        Err(CheckError::Failed(e)) => Err(e),
+        // A caller who still needs a check to pass, or who told us who signs, wants this check to
+        // happen, so we can't carry on without the files for it. Otherwise a bundle that we could
+        // not download is like a release that has none.
+        Err(CheckError::Lookup(e)) if need_a_pass || expected.is_given() => Err(e.context(
+            format!("failed to get a cosign bundle, or the file it signs, for `{asset_name}`"),
+        )),
+        Err(CheckError::Lookup(e)) => {
+            warn!(
+                "Could not get a cosign bundle, or the file it signs, for `{asset_name}`, so it \
+                 is being installed without that check: {e:#}",
+            );
+            Ok(vec![])
+        }
+    }
+}
+
+// With `Require` the caller wants one check to pass, whichever it is. Once one has, a cosign bundle
+// that we can't get is no reason to stop the install.
+fn still_need_a_pass(mode: VerifyMode, passed: &[&str]) -> bool {
+    mode == VerifyMode::Require && passed.is_empty()
+}
+
+fn join_list(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [first, second] => format!("{first} and {second}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
 fn require_a_pass(
     mode: VerifyMode,
     asset_name: &str,
@@ -116,6 +221,40 @@ fn require_a_pass(
         ));
     }
     Ok(passed)
+}
+
+// The SHA-256 of the download. Hashing a big file takes a while, and many installs have nothing to
+// check it against, so we only do it when a check asks for it.
+pub(crate) struct FileDigest<'a> {
+    path: &'a Path,
+    hex: Option<String>,
+}
+
+impl<'a> FileDigest<'a> {
+    fn new(path: &'a Path) -> Self {
+        FileDigest { path, hex: None }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn known(path: &'a Path, hex: &str) -> Self {
+        FileDigest {
+            path,
+            hex: Some(hex.to_string()),
+        }
+    }
+
+    pub(crate) fn path(&self) -> &'a Path {
+        self.path
+    }
+
+    pub(crate) fn hex(&mut self) -> Result<&str> {
+        if self.hex.is_none() {
+            let hex = sha256_hex_of_file(self.path)?;
+            debug!("the SHA-256 of {} is {hex}", self.path.display());
+            self.hex = Some(hex);
+        }
+        Ok(self.hex.as_deref().expect("we just filled this in"))
+    }
 }
 
 fn sha256_hex_of_file(path: &Path) -> Result<String> {
@@ -132,12 +271,15 @@ fn sha256_hex_of_file(path: &Path) -> Result<String> {
         }
         hasher.update(&buf[..n]);
     }
+    Ok(to_hex(&hasher.finalize()))
+}
 
-    let mut hex = String::with_capacity(64);
-    for byte in hasher.finalize() {
+fn to_hex(bytes: &[u8]) -> String {
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
         write!(hex, "{byte:02x}").expect("writing to a String can't fail");
     }
-    Ok(hex)
+    hex
 }
 
 #[cfg(test)]
@@ -773,15 +915,13 @@ mod tests {
         let forge = ForgeType::GitLab.new_forge("owner/project".to_string(), None, None, None)?;
         let file = NamedTempFile::new()?;
 
-        let res = verify_download(
-            mode,
-            &forge,
-            &Client::new(),
-            Some(&release("v1.0.0", false)),
-            "project.tar.gz",
-            file.path(),
-        )
-        .await;
+        let res = verifier(mode, &forge, &Client::new())
+            .verify_download(
+                Some(&release("v1.0.0", false)),
+                "project.tar.gz",
+                file.path(),
+            )
+            .await;
         if expect_ok {
             res?;
         } else {
@@ -792,20 +932,48 @@ mod tests {
         Ok(())
     }
 
+    // `--no-verify` can't be passed with a cosign signer, so the way out that the error names has
+    // to say so.
+    #[test_log::test(tokio::test)]
+    async fn error_with_a_cosign_signer_says_how_to_skip_the_checks() -> Result<()> {
+        let forge = ForgeType::GitLab.new_forge("owner/project".to_string(), None, None, None)?;
+        let file = NamedTempFile::new()?;
+        let signer = CosignSigner::new("someone@example[.]com", "https://accounts.google.com")?;
+        let client = Client::new();
+        let mut verifier = verifier(VerifyMode::WhenPresent, &forge, &client);
+        verifier.cosign_signer = Some(&signer);
+
+        let err = verifier
+            .verify_download(
+                Some(&release("v1.0.0", false)),
+                "project.tar.gz",
+                file.path(),
+            )
+            .await
+            .unwrap_err();
+        assert_contains(
+            &err,
+            "the release has no cosign bundle for `project.tar.gz`",
+        );
+        assert_contains(
+            &err,
+            "stop setting the cosign identity and issuer, and set skip_verification (--no-verify)",
+        );
+        Ok(())
+    }
+
     // The file does not exist and the release is immutable, so this fails if it tries to check
     // anything.
     #[test_log::test(tokio::test)]
     async fn skip_checks_nothing() -> Result<()> {
         let forge = ForgeType::GitHub.new_forge("owner/project".to_string(), None, None, None)?;
-        verify_download(
-            VerifyMode::Skip,
-            &forge,
-            &Client::new(),
-            Some(&release("v1.0.0", true)),
-            "project.tar.gz",
-            Path::new("/no/such/file"),
-        )
-        .await
+        verifier(VerifyMode::Skip, &forge, &Client::new())
+            .verify_download(
+                Some(&release("v1.0.0", true)),
+                "project.tar.gz",
+                Path::new("/no/such/file"),
+            )
+            .await
     }
 
     #[rstest]
@@ -819,6 +987,23 @@ mod tests {
     ) {
         let res = super::require_a_pass(mode, "project.tar.gz", passed.to_vec());
         assert_eq!(res.is_ok(), expect_ok);
+    }
+
+    #[rstest]
+    #[case(VerifyMode::WhenPresent, &[], false)]
+    #[case(VerifyMode::WhenPresent, &["release attestation"], false)]
+    #[case(VerifyMode::Require, &[], true)]
+    #[case(VerifyMode::Require, &["release attestation"], false)]
+    fn still_need_a_pass(#[case] mode: VerifyMode, #[case] passed: &[&str], #[case] expect: bool) {
+        assert_eq!(super::still_need_a_pass(mode, passed), expect);
+    }
+
+    #[rstest]
+    #[case(&["a"], "a")]
+    #[case(&["a", "b"], "a and b")]
+    #[case(&["a", "b", "c"], "a, b, and c")]
+    fn join_list(#[case] items: &[&str], #[case] expect: &str) {
+        assert_eq!(super::join_list(items), expect);
     }
 
     #[test]
@@ -951,6 +1136,17 @@ mod tests {
         ReleaseInfo {
             tag: Some(tag.to_string()),
             immutable,
+            assets: vec![],
+        }
+    }
+
+    fn verifier<'a>(mode: VerifyMode, forge: &'a Forge, client: &'a Client) -> Verifier<'a> {
+        Verifier {
+            mode,
+            forge,
+            client,
+            cosign_signer: None,
+            send_token_to_asset_links: false,
         }
     }
 

@@ -96,10 +96,12 @@ The `ubi` CLI tool takes the following command line flags:
 | `--forge <forge>`                         | `UBI_FORGE`                     | enum (string)    | no                                                                            | The forge to use. If this isn't set, then the value of `--project` or `--url` will be checked for codeberg.org (Forgejo) or gitlab.com (GitLab). If this contains any other domain _or_ if it does not have a domain at all, then the default is GitHub. \[possible values: `forgejo`, `github`, `gitlab`\]                                                                                                                                                                                                                                                                                                                                                                      |
 | `--api-base-url <api-base-url>`           | `UBI_API_BASE_URL`              | string           | no                                                                            | The base URL for the forge site's API. This is useful for testing or if you want to operate against an Enterprise version of GitHub or GitLab. This should be the full URL to the root of the API, such as `https://github.my-corp.example.com/api/v3` for GitHub Enterprise or `https://gitlab.my-corp.example.com/api/v4` for GitLab. If the forge lives under a path, like `https://my-corp.example.com/gitlab/api/v4`, then `ubi` strips that path from a project URL or `--url` on the same host before it looks for the project name.                                                                                                                                      |
 | `--send-token-to-asset-links`             | `UBI_SEND_TOKEN_TO_ASSET_LINKS` | boolean          | no                                                                            | Send the forge token with a release asset download even when the asset's link points to another host. By default, the token only goes to the forge's own API and project URLs. Use this for a self-hosted GitLab or Forgejo server whose asset links use its external URL when you reach its API at another URL, like an internal host name. Only use this with a forge and project you trust, since anyone who can edit a release can point its asset links at any host. This includes plain `http` links, where anyone on the network path can read the token. You cannot pass `--url` with this flag.                                                                         |
-| `--require-attestation`                   | `UBI_REQUIRE_ATTESTATION`       | boolean          | no                                                                            | Fail unless the release asset has a signed attestation that verifies. By default, `ubi` checks any signed attestation it finds for a release asset, and one that does not verify stops the install, but it is not an error when there is nothing to check. Use this when you know that a project has attestations for its releases. For now, `ubi` can only check attestations for projects on github.com. See [Verifying Signed Attestations](#verifying-signed-attestations) for details. You cannot pass `--no-verify` or `--url` with this flag.                                                                                                                             |
-| `--no-verify`                             | `UBI_NO_VERIFY`                 | boolean          | no                                                                            | Install without checking any signed attestations. Use this when a check can't work, for example on a network that can't reach the servers that `ubi` gets the current trust roots from. You can pass this with `--self-upgrade`. You cannot pass `--require-attestation` with this flag.                                                                                                                                                                                                                                                                                                                                                                                         |
+| `--require-attestation`                   | `UBI_REQUIRE_ATTESTATION`       | boolean          | no                                                                            | Fail unless the release asset has a signed attestation or a cosign signature that verifies. By default, `ubi` checks any of these that it finds for a release asset, and one that does not verify stops the install, but it is not an error when there is nothing to check. Use this when you know that a project signs its releases. See [Verifying Signed Attestations](#verifying-signed-attestations) for details. You cannot pass `--no-verify` or `--url` with this flag.                                                                                                                                                                                                  |
+| `--no-verify`                             | `UBI_NO_VERIFY`                 | boolean          | no                                                                            | Install without checking any signed attestations or signatures. Use this when a check can't work, for example on a network that can't reach the servers that `ubi` gets the current trust roots from. You can pass this with `--self-upgrade`. You cannot pass `--require-attestation`, `--cosign-identity`, or `--cosign-issuer` with this flag.                                                                                                                                                                                                                                                                                                                                |
+| `--cosign-identity <regex>`               | `UBI_COSIGN_IDENTITY`           | string           | no                                                                            | The identity that signs this project's releases with [cosign](https://github.com/sigstore/cosign), as a regex that has to match the whole identity. For a release signed in CI this is the URL of the workflow, and for a person or a service account it is an email address. With this, the install fails unless the release has a cosign bundle from this signer for the file. Without it, `ubi` accepts a signature from the project's own CI on github.com or gitlab.com, and only warns about any other signer. See [Cosign Signatures](#cosign-signatures) for details. You must pass `--cosign-issuer` too. You cannot pass `--no-verify` or `--url` with this flag.      |
+| `--cosign-issuer <url>`                   | `UBI_COSIGN_ISSUER`             | string           | no                                                                            | The issuer of the identity that signs this project's releases with cosign. This is the URL of the service that the signer logged in with, like `https://token.actions.githubusercontent.com` for GitHub Actions. It has to match exactly. You must pass `--cosign-identity` too. You cannot pass `--no-verify` or `--url` with this flag.                                                                                                                                                                                                                                                                                                                                        |
 | `--color <color>`                         | `UBI_COLOR`                     | enum (string)    | no                                                                            | When to colorize output. The default, `auto`, colorizes output when stderr is a terminal and the `NO_COLOR` environment variable is not set. Setting `NO_COLOR` to the empty string or to `0` is treated as not setting it at all. \[possible values: `auto`, `always`, `never`\]                                                                                                                                                                                                                                                                                                                                                                                                |
-| `--self-upgrade`                          |                                 | boolean          | no (but you must pass this, `--project`, `--url`, or `--completion`)          | Use ubi to upgrade to the latest version of ubi. The `--api-base-url`, `--exe`, `--extract-all`, `--forge`, `--in`, `--matching`, `--matching-regex`, `--project`, `--rename-exe`, `--require-attestation`, `--send-token-to-asset-links`, `--tag`, and `--url` args cannot be passed with this flag, and setting one of their env vars is an error too. You can pass `--min-age-days` or set `UBI_MIN_AGE_DAYS`, and you can pass `--no-verify` or set `UBI_NO_VERIFY`.                                                                                                                                                                                                         |
+| `--self-upgrade`                          |                                 | boolean          | no (but you must pass this, `--project`, `--url`, or `--completion`)          | Use ubi to upgrade to the latest version of ubi. The `--api-base-url`, `--cosign-identity`, `--cosign-issuer`, `--exe`, `--extract-all`, `--forge`, `--in`, `--matching`, `--matching-regex`, `--project`, `--rename-exe`, `--require-attestation`, `--send-token-to-asset-links`, `--tag`, and `--url` args cannot be passed with this flag, and setting one of their env vars is an error too. You can pass `--min-age-days` or set `UBI_MIN_AGE_DAYS`, and you can pass `--no-verify` or set `UBI_NO_VERIFY`.                                                                                                                                                                 |
 | `--completion <shell>`                    |                                 | enum (string)    | no (but you must pass this, `--project`, `--url`, or `--self-upgrade`)        | Print the completion script for the given shell, which is one of `bash`, `carapace`, `elvish`, `fish`, `nushell`, `powershell`, or `zsh`. You cannot pass `--self-upgrade` or any flag that chooses what to install or where with this flag. The `UBI_*` env vars are ignored with this flag.                                                                                                                                                                                                                                                                                                                                                                                    |
 | `-v`, `--verbose`                         |                                 | boolean          | no                                                                            | Enable verbose output.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `-d`, `--debug`                           |                                 | boolean          | no                                                                            | Enable debugging output.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -135,12 +137,12 @@ cannot be set through environment variables.
 `0` is treated as not setting it at all, so color is left enabled. Passing `--color always` or
 `--color never` overrides `NO_COLOR` entirely.
 
-Also note that `--self-upgrade` conflicts with `--api-base-url`, `--exe`, `--extract-all`,
-`--forge`, `--in`, `--matching`, `--matching-regex`, `--project`, `--rename-exe`,
-`--require-attestation`, `--send-token-to-asset-links`, `--tag`, and `--url`, so if any of the
-corresponding environment variables are set in your shell, `ubi --self-upgrade` will fail with a
-conflict error. If you have one of these set in your shell profile, unset it for the duration of the
-command:
+Also note that `--self-upgrade` conflicts with `--api-base-url`, `--cosign-identity`,
+`--cosign-issuer`, `--exe`, `--extract-all`, `--forge`, `--in`, `--matching`, `--matching-regex`,
+`--project`, `--rename-exe`, `--require-attestation`, `--send-token-to-asset-links`, `--tag`, and
+`--url`, so if any of the corresponding environment variables are set in your shell,
+`ubi --self-upgrade` will fail with a conflict error. If you have one of these set in your shell
+profile, unset it for the duration of the command:
 
 ```sh
 env -u UBI_PROJECT -u UBI_IN ubi --self-upgrade
@@ -196,12 +198,16 @@ since anyone who can edit a release can point its asset links at any host. This 
 
 ## Verifying Signed Attestations
 
-Before `ubi` installs from a release asset, it checks any signed attestation it can find for that
-asset. An attestation is a signed statement about a file, which names the file by its SHA-256
-digest. `ubi` checks the signature, who signed it, and what it says. If an attestation does not
-verify, `ubi` stops and installs nothing.
+Before `ubi` installs from a release asset, it checks any signed attestation or signature it can
+find for that asset. An attestation is a signed statement about a file, which names the file by its
+SHA-256 digest. `ubi` checks the signature, who signed it, and what it says. If one of these does
+not verify, `ubi` stops and installs nothing.
 
-For now, `ubi` can only check attestations for projects on github.com. There are two kinds:
+There are two kinds of check. For a project on github.com, `ubi` asks GitHub for the attestations
+for the file, which this section is about. On every forge, it looks in the release for a signature
+made with cosign, which [Cosign Signatures](#cosign-signatures) is about.
+
+GitHub has two kinds of attestation:
 
 - **Release attestations.** GitHub signs one of these itself for every
   [immutable release](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases).
@@ -217,7 +223,8 @@ Most projects have neither of these, so by default it is not an error when there
 check. There are two cases where it is:
 
 - GitHub says that a release is immutable, but there is no release attestation for the asset.
-- You pass `--require-attestation`. Then the install fails unless at least one attestation verifies.
+- You pass `--require-attestation`. Then the install fails unless at least one attestation or cosign
+  signature verifies.
 
 The default has a limit that you should know about. `ubi` looks up attestations by the digest of the
 file it downloaded. If someone swaps a file on a release that is not immutable, the new file has no
@@ -236,17 +243,95 @@ that one is too old, it fetches the current one from `tuf-repo.github.com` or
 built-in one for GitHub is too old most of the time, so a network that blocks these hosts makes the
 check fail for an immutable release. `ubi` prints a warning when the fetch fails.
 
-`ubi` does not check attestations in these cases:
+`ubi` does not check GitHub attestations in these cases:
 
-- With `--url`, since `ubi` does not ask the forge about the release at all.
+- With `--url`, since `ubi` does not ask the forge about the release at all. Nothing is checked for
+  these installs.
 - For GitLab and Forgejo, which have no attestations for release assets.
 - For GitHub Enterprise Server, which has no attestation API, and for GitHub Enterprise Cloud with
   data residency (`ghe.com`).
 
-With `--require-attestation`, an install in one of the last two cases fails.
+In the last two cases, `ubi` still checks cosign signatures.
 
 If a check fails and you are sure that the release is fine, you can pass `--no-verify` to install
 without any checks.
+
+### Cosign Signatures
+
+`ubi` also checks signatures made with [cosign](https://github.com/sigstore/cosign), on every forge.
+It looks in the release for one of these:
+
+- A cosign bundle for the asset itself. This is a file with the name of the asset and
+  `.sigstore.json` at the end, like `project-linux-amd64.tar.gz.sigstore.json`.
+- A checksum file that has a bundle of its own, which is how [goreleaser](https://goreleaser.com/)
+  signs a release. The checksum file is named `SHA256SUMS` or `SHA256SUMS.txt`, or has a name that
+  ends with `checksums.txt`, in upper or lower case. Its bundle has the same name with
+  `.sigstore.json` at the end. `ubi` checks the signature on the checksum file, and then checks that
+  the file lists the asset with the SHA-256 of the download. A checksum file with no bundle is not
+  signed, so `ubi` ignores it.
+
+A signature shows that someone signed the file, and anyone can get a certificate to sign with. So a
+signature only means something when `ubi` knows who should have made it:
+
+- For a project on github.com, `ubi` accepts a signature made in a GitHub Actions workflow run for
+  the project's own repo.
+- For a project on gitlab.com, it accepts a signature made in a CI job of the project.
+- For any other signer, you have to say who it is with `--cosign-identity` and `--cosign-issuer`.
+  This is the case for a project that signs its releases by hand or in another CI system, and for
+  any project on a forge that someone hosts themselves.
+
+When a release has a bundle from a signer that `ubi` can't confirm, `ubi` prints a warning and
+carries on. The signature does not count as a check, so with `--require-attestation` it is not
+enough. The warning shows the identity and issuer that signed, which you can pass to the two flags
+once you know that they are right. Get them from the project's own docs where you can, since the
+bundle is the thing you are trying to check.
+
+`--cosign-identity` is a regex, and it has to match the whole identity in the signing certificate.
+`--cosign-issuer` has to match exactly. For example, cosign signs its own releases with a Google
+service account:
+
+```sh
+ubi --project sigstore/cosign \
+    --cosign-identity 'keyless@projectsigstore\.iam\.gserviceaccount\.com' \
+    --cosign-issuer https://accounts.google.com
+```
+
+When you pass these flags, you are telling `ubi` to expect a signature. The install then fails
+unless the release has a bundle from that signer that covers the asset. A release can have bundles
+from other signers too, and `ubi` only needs one from the signer you named.
+
+`ubi` stops at the first bundle that passes, so it may not read every bundle in a release. Some
+things that it finds on the way stop the install whoever the signer is, since they mean that the
+release does not match what was signed:
+
+- The bundle for the asset is for a file with another digest.
+- The signature on a checksum file does not verify.
+- A signed checksum file from a signer that `ubi` accepts lists the asset with another digest.
+- A bundle was signed with a certificate that is not from the public Sigstore service. `ubi` can't
+  tell a certificate from a private Sigstore service apart from a forged one. If a project signs
+  with a private service, you have to pass `--no-verify` to install from it.
+
+Some bundles give `ubi` nothing to check. It carries on past those, and prints a warning when no
+other bundle passes:
+
+- A bundle that was signed with a key and not with a certificate, since `ubi` has no way to know
+  which key is the right one.
+- A file with the name of a bundle that is in another format, like the one that older versions of
+  cosign wrote.
+
+`ubi` does not look at the `.sig` and `.pem` files that cosign can write.
+
+A cosign signature has limits that you should know about:
+
+- Without `--cosign-identity` and `--cosign-issuer`, it is not an error when a release has no
+  bundle. So someone who can change a release can swap a file and delete its bundle, and `ubi`
+  installs the file. Pass the two flags, or `--require-attestation`, for a project that you know
+  signs its releases.
+- A signature shows that the signer signed this file at some point. It does not show that the file
+  belongs to this release. Someone who can change a release could put back a file from an older
+  release, with the bundle that was made for it, and the check passes. A bundle for the asset itself
+  does not name the file either, so any file from that signer passes under any name. For a project
+  on github.com, an immutable release closes this gap, since its release attestation names the tag.
 
 ## Installed Executable Naming
 

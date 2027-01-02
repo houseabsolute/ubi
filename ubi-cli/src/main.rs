@@ -273,12 +273,11 @@ fn cmd() -> Command {
                 .value_parser(BoolishValueParser::new())
                 .conflicts_with_all(["no-verify", "url"])
                 .help(concat!(
-                    "Fail unless the release asset has a signed attestation that verifies. By",
-                    " default, ubi checks any signed attestation it finds for a release asset,",
-                    " and one that does not verify stops the install, but it is not an error",
-                    " when there is nothing to check. Use this when you know that a project has",
-                    " attestations for its releases. For now, ubi can only check attestations",
-                    " for projects on github.com. You cannot pass this when `--no-verify` or",
+                    "Fail unless the release asset has a signed attestation or a cosign signature",
+                    " that verifies. By default, ubi checks any of these that it finds for a",
+                    " release asset, and one that does not verify stops the install, but it is not",
+                    " an error when there is nothing to check. Use this when you know that a",
+                    " project signs its releases. You cannot pass this when `--no-verify` or",
                     " `--url` is passed.",
                 )),
             "UBI_REQUIRE_ATTESTATION",
@@ -288,14 +287,48 @@ fn cmd() -> Command {
                 .long("no-verify")
                 .action(ArgAction::SetTrue)
                 .value_parser(BoolishValueParser::new())
-                .conflicts_with("require-attestation")
+                .conflicts_with_all(["cosign-identity", "cosign-issuer", "require-attestation"])
                 .help(concat!(
-                    "Install without checking any signed attestations. Use this when a check",
-                    " can't work, for example on a network that can't reach the servers that ubi",
-                    " gets the current trust roots from. You cannot pass this when",
-                    " `--require-attestation` is passed.",
+                    "Install without checking any signed attestations or signatures. Use this",
+                    " when a check can't work, for example on a network that can't reach the",
+                    " servers that ubi gets the current trust roots from. You cannot pass this",
+                    " when `--require-attestation`, `--cosign-identity`, or `--cosign-issuer` is",
+                    " passed.",
                 )),
             "UBI_NO_VERIFY",
+        ))
+        .arg(env_arg(
+            Arg::new("cosign-identity")
+                .long("cosign-identity")
+                .value_name("regex")
+                .requires("cosign-issuer")
+                .conflicts_with("url")
+                .help(concat!(
+                    "The identity that signs this project's releases with cosign, as a regex that",
+                    " has to match the whole identity. For a release signed in CI this is the URL",
+                    " of the workflow, and for a person or service account it is an email",
+                    " address. With this, the install fails unless the release has a cosign",
+                    " bundle from this signer for the file. Without it, ubi accepts a signature",
+                    " from the project's own CI on github.com or gitlab.com, and only warns about",
+                    " any other signer. You must pass `--cosign-issuer` too. You cannot pass this",
+                    " when `--no-verify` or `--url` is passed.",
+                )),
+            "UBI_COSIGN_IDENTITY",
+        ))
+        .arg(env_arg(
+            Arg::new("cosign-issuer")
+                .long("cosign-issuer")
+                .value_name("url")
+                .requires("cosign-identity")
+                .conflicts_with("url")
+                .help(concat!(
+                    "The issuer of the identity that signs this project's releases with cosign.",
+                    " This is the URL of the service that the signer logged in with, like",
+                    " `https://token.actions.githubusercontent.com` for GitHub Actions. It has to",
+                    " match exactly. You must pass `--cosign-identity` too. You cannot pass this",
+                    " when `--no-verify` or `--url` is passed.",
+                )),
+            "UBI_COSIGN_ISSUER",
         ))
         .arg(env_arg(
             Arg::new("color")
@@ -317,6 +350,8 @@ fn cmd() -> Command {
                 .conflicts_with_all([
                     "api-base-url",
                     "completion",
+                    "cosign-identity",
+                    "cosign-issuer",
                     "exe",
                     "extract-all",
                     "forge",
@@ -344,6 +379,8 @@ fn cmd() -> Command {
                 .value_name("shell")
                 .conflicts_with_all([
                     "api-base-url",
+                    "cosign-identity",
+                    "cosign-issuer",
                     "exe",
                     "extract-all",
                     "forge",
@@ -538,6 +575,12 @@ fn make_ubi(
     }
     if matches.get_flag("no-verify") {
         builder = builder.skip_verification();
+    }
+    if let Some(identity) = matches.get_one::<String>("cosign-identity") {
+        builder = builder.cosign_identity(identity);
+    }
+    if let Some(issuer) = matches.get_one::<String>("cosign-issuer") {
+        builder = builder.cosign_issuer(issuer);
     }
 
     Ok((builder.build()?, None))
@@ -886,6 +929,8 @@ mod tests {
     const ALL_ENV_VARS: &[&str] = &[
         "UBI_API_BASE_URL",
         "UBI_COLOR",
+        "UBI_COSIGN_IDENTITY",
+        "UBI_COSIGN_ISSUER",
         "UBI_EXE",
         "UBI_EXTRACT_ALL",
         "UBI_FORGE",
@@ -1249,6 +1294,13 @@ mod tests {
     // A self-upgrade requires an attestation unless `--no-verify` is passed, so this can't change
     // anything.
     #[case::require_attestation(&["--require-attestation"])]
+    // The releases of ubi are not signed with cosign.
+    #[case::cosign_signer(&[
+        "--cosign-identity",
+        "someone@example.com",
+        "--cosign-issuer",
+        "https://accounts.google.com",
+    ])]
     #[serial]
     fn self_upgrade_conflicts_with(#[case] args: &[&str]) {
         let _guard = EnvGuard::new(&[]);
@@ -1288,6 +1340,12 @@ mod tests {
     // `--completion`, `main` parses with the env vars detached.
     #[rstest::rstest]
     #[case::api_base_url(&["--api-base-url", "https://example.com"])]
+    #[case::cosign_signer(&[
+        "--cosign-identity",
+        "someone@example.com",
+        "--cosign-issuer",
+        "https://accounts.google.com",
+    ])]
     #[case::exe(&["--exe", "foo"])]
     #[case::extract_all(&["--extract-all"])]
     #[case::forge(&["--forge", "gitlab"])]
@@ -1356,6 +1414,70 @@ mod tests {
         // the failure message, so a failed test can't print anything else from the `Ubi`.
         let debug = format!("{ubi:?}");
         assert!(debug.contains(expect), "the Ubi does not have `{expect}`");
+    }
+
+    const COSIGN_ARGS: &[&str] = &[
+        "--cosign-identity",
+        "someone@example.com",
+        "--cosign-issuer",
+        "https://accounts.google.com",
+    ];
+
+    // A signature only means something when both parts of the signer are known, so one flag
+    // without the other is a mistake.
+    #[rstest::rstest]
+    #[case::only_the_identity(&[], &["--cosign-identity", "someone@example.com"])]
+    #[case::only_the_issuer(&[], &["--cosign-issuer", "https://accounts.google.com"])]
+    #[case::only_the_identity_in_env(&[("UBI_COSIGN_IDENTITY", "someone@example.com")], &[])]
+    #[serial]
+    fn cosign_identity_and_issuer_must_be_passed_together(
+        #[case] env: &[(&str, &str)],
+        #[case] args: &[&str],
+    ) {
+        let _guard = EnvGuard::new(env);
+        let err = cmd()
+            .try_get_matches_from(["ubi", "--project", "sigstore/cosign"].iter().chain(args))
+            .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    }
+
+    #[rstest::rstest]
+    #[case::url(&["--url", "https://example.com/some/file.tar.gz"])]
+    #[case::no_verify(&["--project", "sigstore/cosign", "--no-verify"])]
+    #[serial]
+    fn cosign_signer_conflicts_with(#[case] args: &[&str]) {
+        let _guard = EnvGuard::new(&[]);
+        let err = cmd()
+            .try_get_matches_from(["ubi"].iter().chain(COSIGN_ARGS).chain(args))
+            .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[rstest::rstest]
+    #[case::flags(&[], COSIGN_ARGS)]
+    #[case::env(
+        &[
+            ("UBI_COSIGN_IDENTITY", "someone@example.com"),
+            ("UBI_COSIGN_ISSUER", "https://accounts.google.com"),
+        ],
+        &[],
+    )]
+    #[serial]
+    fn cosign_signer_reaches_the_builder(#[case] env: &[(&str, &str)], #[case] args: &[&str]) {
+        let _guard = EnvGuard::new(env);
+        let matches = cmd()
+            .try_get_matches_from(["ubi", "--project", "sigstore/cosign"].iter().chain(args))
+            .unwrap();
+        let (ubi, _) = make_ubi(&matches, || Err(std::io::Error::other("not used"))).unwrap();
+        // `Ubi` has no getter for this, so we look at its debug output. The debug output is not in
+        // the failure message, so a failed test can't print anything else from the `Ubi`.
+        let debug = format!("{ubi:?}");
+        for expect in [
+            "someone@example.com",
+            r#"issuer: "https://accounts.google.com""#,
+        ] {
+            assert!(debug.contains(expect), "the Ubi does not have `{expect}`");
+        }
     }
 
     // The releases of ubi are immutable, so each one has an attestation from GitHub. A release

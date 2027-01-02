@@ -3,7 +3,7 @@ use crate::{
     forge::{redacted, ForgeType},
     installer::{ArchiveInstaller, ExeInstaller, Installer},
     picker::AssetPicker,
-    ubi::{Ubi, VerifyMode},
+    ubi::{CosignSigner, Ubi, VerifyMode},
 };
 use anyhow::{anyhow, Context, Result};
 use log::debug;
@@ -42,6 +42,8 @@ pub struct UbiBuilder<'a> {
     min_age_days: Option<u32>,
     send_token_to_asset_links: bool,
     verify: VerifyChoice,
+    cosign_identity: Option<&'a str>,
+    cosign_issuer: Option<&'a str>,
 }
 
 // What the caller has asked for about attestations. Two `bool` fields would say the same thing, but
@@ -77,6 +79,8 @@ impl std::fmt::Debug for UbiBuilder<'_> {
             .field("min_age_days", &self.min_age_days)
             .field("send_token_to_asset_links", &self.send_token_to_asset_links)
             .field("verify", &self.verify)
+            .field("cosign_identity", &self.cosign_identity)
+            .field("cosign_issuer", &self.cosign_issuer)
             .finish()
     }
 }
@@ -227,16 +231,16 @@ impl<'a> UbiBuilder<'a> {
         self
     }
 
-    /// Fail the install unless the release asset has a signed attestation that verifies.
+    /// Fail the install unless the release asset has a signed attestation or a `cosign` signature
+    /// that verifies.
     ///
-    /// By default, `ubi` checks any signed attestation that it finds for a release asset, and an
-    /// attestation that does not verify stops the install. But most projects have no attestations,
-    /// so it is not an error when there is nothing to check. With this set, it is. Use this when
-    /// you know that a project has attestations for its releases, so that a release without one
-    /// is treated as a problem.
+    /// By default, `ubi` checks any of these that it finds for a release asset, and one that does
+    /// not verify stops the install. But most projects have none, so it is not an error when there
+    /// is nothing to check. With this set, it is. Use this when you know that a project signs its
+    /// releases, so that a release without a signature is treated as a problem.
     ///
-    /// For now, `ubi` can only check attestations for projects on `github.com`. See the crate docs
-    /// for the details.
+    /// `ubi` can check GitHub's attestations for projects on `github.com`, and `cosign` signatures
+    /// on every forge. See the crate docs for the details.
     ///
     /// You cannot set this with the `url` option or with `skip_verification`. It is an error to
     /// set this when the crate is built without the `attestations` feature.
@@ -249,19 +253,55 @@ impl<'a> UbiBuilder<'a> {
         self
     }
 
-    /// Install without checking any signed attestations. With this set, `ubi` does not ask the
-    /// forge for attestations at all.
+    /// Install without checking any signed attestations or signatures. With this set, `ubi` does
+    /// not ask the forge for attestations at all.
     ///
     /// This is the way out when a check can't work, for example on a network that can't reach the
     /// servers that `ubi` gets the current trust roots from.
     ///
-    /// You cannot set this with `require_attestation`.
+    /// You cannot set this with `require_attestation`, `cosign_identity`, or `cosign_issuer`.
     #[must_use]
     pub fn skip_verification(mut self) -> Self {
         self.verify = match self.verify {
             VerifyChoice::NotSet | VerifyChoice::Skip => VerifyChoice::Skip,
             VerifyChoice::Require | VerifyChoice::RequireAndSkip => VerifyChoice::RequireAndSkip,
         };
+        self
+    }
+
+    /// Set the identity that signs this project's releases with `cosign`. This is a regex, and it
+    /// has to match the whole identity in the signing certificate. For a release signed in CI, the
+    /// identity is the URL of the workflow or CI config file, like
+    /// `https://github.com/owner/repo/.github/workflows/release.yml@refs/tags/v1.2.3`. For a person
+    /// or a service account, it is an email address.
+    ///
+    /// When a release has a `cosign` bundle for the asset, or for a checksum file that lists it,
+    /// `ubi` checks the bundle. But a bundle only means something when `ubi` knows who should have
+    /// signed it. For a project on `github.com` or `gitlab.com`, `ubi` accepts a signature from the
+    /// project's own CI. For anything else it needs this and `cosign_issuer`, and without them it
+    /// only logs a warning that says who signed.
+    ///
+    /// With this set, the install fails unless the release has a bundle from this signer that
+    /// covers the asset.
+    ///
+    /// You must set `cosign_issuer` too. You cannot set this with the `url` option or with
+    /// `skip_verification`. It is an error to set this when the crate is built without the
+    /// `attestations` feature.
+    #[must_use]
+    pub fn cosign_identity(mut self, identity: &'a str) -> Self {
+        self.cosign_identity = Some(identity);
+        self
+    }
+
+    /// Set the issuer of the identity that signs this project's releases with `cosign`. This is
+    /// the URL of the service that the signer logged in with, like
+    /// `https://token.actions.githubusercontent.com` for GitHub Actions or
+    /// `https://accounts.google.com` for a Google account. It has to match exactly.
+    ///
+    /// You must set `cosign_identity` too. See that method for the details.
+    #[must_use]
+    pub fn cosign_issuer(mut self, issuer: &'a str) -> Self {
+        self.cosign_issuer = Some(issuer);
         self
     }
 
@@ -367,6 +407,7 @@ impl<'a> UbiBuilder<'a> {
             return Err(anyhow!("You cannot set send_token_to_asset_links with url"));
         }
         let verify_mode = self.verify_mode()?;
+        let cosign_signer = self.cosign_signer()?;
         if let Some(days) = self.min_age_days {
             if self.url.is_some() {
                 return Err(anyhow!("You cannot set min_age_days with url"));
@@ -439,6 +480,7 @@ impl<'a> UbiBuilder<'a> {
             self.min_age_days,
             self.send_token_to_asset_links,
             verify_mode,
+            cosign_signer,
         ))
     }
 
@@ -458,6 +500,37 @@ impl<'a> UbiBuilder<'a> {
             )),
             VerifyChoice::Require => Ok(VerifyMode::Require),
         }
+    }
+
+    fn cosign_signer(&self) -> Result<Option<CosignSigner>> {
+        let (identity, issuer) = match (self.cosign_identity, self.cosign_issuer) {
+            (None, None) => return Ok(None),
+            (Some(identity), Some(issuer)) => (identity, issuer),
+            _ => {
+                return Err(anyhow!(
+                    "You must set cosign_identity and cosign_issuer together"
+                ))
+            }
+        };
+        if self.url.is_some() {
+            return Err(anyhow!("You cannot set cosign_identity with url"));
+        }
+        if matches!(
+            self.verify,
+            VerifyChoice::Skip | VerifyChoice::RequireAndSkip
+        ) {
+            return Err(anyhow!(
+                "You cannot set cosign_identity and skip_verification"
+            ));
+        }
+        if !cfg!(feature = "attestations") {
+            return Err(anyhow!(
+                "You cannot set cosign_identity because ubi was built without the attestations \
+                 feature"
+            ));
+        }
+
+        CosignSigner::new(identity, issuer).map(Some)
     }
 
     fn new_installer(&self, project_name: &str, platform: &Platform) -> Result<Box<dyn Installer>> {
@@ -765,6 +838,102 @@ mod test {
         assert_eq!(
             err.to_string(),
             "You cannot set require_attestation because ubi was built without the attestations \
+             feature"
+        );
+    }
+
+    #[cfg(feature = "attestations")]
+    #[test]
+    fn cosign_signer_reaches_the_ubi() -> Result<()> {
+        let ubi = UbiBuilder::new()
+            .project("sigstore/cosign")
+            .cosign_identity("someone@example[.]com")
+            .cosign_issuer("https://accounts.google.com")
+            .build()?;
+        // `Ubi` has no getter for this, so we look at its debug output.
+        let debug = format!("{ubi:?}");
+        // The regex is wrapped so that it has to match the whole identity.
+        assert!(debug.contains("^(?:someone@example[.]com)$"), "{debug}");
+        assert!(
+            debug.contains(r#"issuer: "https://accounts.google.com""#),
+            "{debug}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cosign_identity_and_issuer_must_be_set_together() {
+        for builder in [
+            UbiBuilder::new()
+                .project("sigstore/cosign")
+                .cosign_identity("someone@example.com"),
+            UbiBuilder::new()
+                .project("sigstore/cosign")
+                .cosign_issuer("https://accounts.google.com"),
+        ] {
+            let err = builder.build().unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "You must set cosign_identity and cosign_issuer together"
+            );
+        }
+    }
+
+    #[test]
+    fn cosign_identity_with_url_is_an_error() {
+        let err = UbiBuilder::new()
+            .url("https://example.com/owner/repo/file.tar.gz")
+            .cosign_identity("someone@example.com")
+            .cosign_issuer("https://accounts.google.com")
+            .build()
+            .unwrap_err();
+        assert_eq!(err.to_string(), "You cannot set cosign_identity with url");
+    }
+
+    #[test]
+    fn cosign_identity_with_skip_verification_is_an_error() {
+        let err = UbiBuilder::new()
+            .project("sigstore/cosign")
+            .cosign_identity("someone@example.com")
+            .cosign_issuer("https://accounts.google.com")
+            .skip_verification()
+            .build()
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "You cannot set cosign_identity and skip_verification"
+        );
+    }
+
+    #[cfg(feature = "attestations")]
+    #[test]
+    fn cosign_identity_that_is_not_a_regex_is_an_error() {
+        let err = UbiBuilder::new()
+            .project("sigstore/cosign")
+            .cosign_identity("someone@(example.com")
+            .cosign_issuer("https://accounts.google.com")
+            .build()
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "the cosign identity `someone@(example.com` is not a valid regex"
+        );
+    }
+
+    // Without the feature there is nothing to check a signature with, so a caller who says who
+    // signs can't get what they asked for.
+    #[cfg(not(feature = "attestations"))]
+    #[test]
+    fn cosign_identity_without_the_feature_is_an_error() {
+        let err = UbiBuilder::new()
+            .project("sigstore/cosign")
+            .cosign_identity("someone@example.com")
+            .cosign_issuer("https://accounts.google.com")
+            .build()
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "You cannot set cosign_identity because ubi was built without the attestations \
              feature"
         );
     }
